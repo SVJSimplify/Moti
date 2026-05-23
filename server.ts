@@ -11,6 +11,20 @@ const PORT = 3000;
 
 app.use(express.json());
 
+// Direct patch for MIME-type resolution issues of TypeScript/TSX files in sandboxed workspaces
+app.use((req, res, next) => {
+  const originalSetHeader = res.setHeader;
+  res.setHeader = function (name: string, value: any) {
+    if (name && name.toLowerCase() === "content-type") {
+      if (req.path.endsWith(".ts") || req.path.endsWith(".tsx")) {
+        value = "application/javascript; charset=utf-8";
+      }
+    }
+    return originalSetHeader.call(this, name, value);
+  };
+  next();
+});
+
 // Lazy-initialized Gemini client
 let aiClient: GoogleGenAI | null = null;
 function getAIClient(): GoogleGenAI {
