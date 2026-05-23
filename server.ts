@@ -3,38 +3,43 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
+import http from "node:http";
 
 dotenv.config();
 
-const app = express();
-const PORT = 3000;
+// Globally patch standard HTTP server response prototype to force JavaScript/ESM mime-types for TS/TSX files
+const originalSetHeader = http.ServerResponse.prototype.setHeader;
+http.ServerResponse.prototype.setHeader = function (name: string, value: any) {
+  const req = (this as any).req;
+  if (req) {
+    const isTypeScript = 
+      req.path?.endsWith(".ts") || 
+      req.path?.endsWith(".tsx") || 
+      req.url?.includes(".ts") || 
+      req.url?.includes(".tsx") ||
+      req.originalUrl?.includes(".ts") ||
+      req.originalUrl?.includes(".tsx");
 
-app.use(express.json());
-
-// Robust multi-tier patch for MIME-type resolution issues of TypeScript/TSX files in sandboxed containers
-app.use((req, res, next) => {
-  const isTypeScript = 
-    req.path.endsWith(".ts") || 
-    req.path.endsWith(".tsx") || 
-    req.url.includes(".ts") || 
-    req.url.includes(".tsx") ||
-    req.originalUrl?.includes(".ts") ||
-    req.originalUrl?.includes(".tsx");
-
-  const originalSetHeader = res.setHeader;
-  res.setHeader = function (name: string, value: any) {
-    if (name && name.toLowerCase() === "content-type") {
-      if (isTypeScript) {
-        value = "application/javascript; charset=utf-8";
-      }
+    if (isTypeScript && name && name.toLowerCase() === "content-type") {
+      value = "application/javascript; charset=utf-8";
     }
-    return originalSetHeader.call(this, name, value);
-  };
+  }
+  return originalSetHeader.call(this, name, value);
+};
 
-  const originalWriteHead = res.writeHead;
-  res.writeHead = function (statusCode: number, ...args: any[]) {
+const originalWriteHead = http.ServerResponse.prototype.writeHead;
+http.ServerResponse.prototype.writeHead = function (statusCode: number, ...args: any[]) {
+  const req = (this as any).req;
+  if (req) {
+    const isTypeScript = 
+      req.path?.endsWith(".ts") || 
+      req.path?.endsWith(".tsx") || 
+      req.url?.includes(".ts") || 
+      req.url?.includes(".tsx") ||
+      req.originalUrl?.includes(".ts") ||
+      req.originalUrl?.includes(".tsx");
+
     if (isTypeScript) {
-      // Coerce content-type in arguments if present
       let headerArgIndex = -1;
       for (let i = 0; i < args.length; i++) {
         if (args[i] && typeof args[i] === "object" && !Array.isArray(args[i])) {
@@ -56,12 +61,31 @@ app.use((req, res, next) => {
           headers["Content-Type"] = "application/javascript; charset=utf-8";
         }
       } else {
-        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        originalSetHeader.call(this, "Content-Type", "application/javascript; charset=utf-8");
       }
     }
-    return originalWriteHead.apply(this, [statusCode, ...args]);
-  };
+  }
+  return originalWriteHead.apply(this, [statusCode, ...args]);
+};
 
+const app = express();
+const PORT = 3000;
+
+app.use(express.json());
+
+// Express middleware to ensure the client response object handles ts/tsx files under javascript mime-types as well
+app.use((req, res, next) => {
+  const isTypeScript = 
+    req.path.endsWith(".ts") || 
+    req.path.endsWith(".tsx") || 
+    req.url.includes(".ts") || 
+    req.url.includes(".tsx") ||
+    req.originalUrl?.includes(".ts") ||
+    req.originalUrl?.includes(".tsx");
+
+  if (isTypeScript) {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  }
   next();
 });
 
