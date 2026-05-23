@@ -11,17 +11,57 @@ const PORT = 3000;
 
 app.use(express.json());
 
-// Direct patch for MIME-type resolution issues of TypeScript/TSX files in sandboxed workspaces
+// Robust multi-tier patch for MIME-type resolution issues of TypeScript/TSX files in sandboxed containers
 app.use((req, res, next) => {
+  const isTypeScript = 
+    req.path.endsWith(".ts") || 
+    req.path.endsWith(".tsx") || 
+    req.url.includes(".ts") || 
+    req.url.includes(".tsx") ||
+    req.originalUrl?.includes(".ts") ||
+    req.originalUrl?.includes(".tsx");
+
   const originalSetHeader = res.setHeader;
   res.setHeader = function (name: string, value: any) {
     if (name && name.toLowerCase() === "content-type") {
-      if (req.path.endsWith(".ts") || req.path.endsWith(".tsx")) {
+      if (isTypeScript) {
         value = "application/javascript; charset=utf-8";
       }
     }
     return originalSetHeader.call(this, name, value);
   };
+
+  const originalWriteHead = res.writeHead;
+  res.writeHead = function (statusCode: number, ...args: any[]) {
+    if (isTypeScript) {
+      // Coerce content-type in arguments if present
+      let headerArgIndex = -1;
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] && typeof args[i] === "object" && !Array.isArray(args[i])) {
+          headerArgIndex = i;
+          break;
+        }
+      }
+
+      if (headerArgIndex !== -1) {
+        const headers = args[headerArgIndex];
+        let found = false;
+        for (const key of Object.keys(headers)) {
+          if (key.toLowerCase() === "content-type") {
+            headers[key] = "application/javascript; charset=utf-8";
+            found = true;
+          }
+        }
+        if (!found) {
+          headers["Content-Type"] = "application/javascript; charset=utf-8";
+        }
+      } else {
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      }
+    }
+    return originalWriteHead.apply(this, [statusCode, ...args]);
+  };
+
   next();
 });
 
