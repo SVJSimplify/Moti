@@ -74,4 +74,5 @@ export interface UserSession {
   goals: string;
   signupTime: string;
   secureToken: string;
+  passcode: string;
 }

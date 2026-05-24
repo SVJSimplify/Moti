@@ -320,6 +320,185 @@ app.post("/api/verify-task", async (req, res) => {
   }
 });
 
+// Simple memory-based storage for user accounts to avoid losing accounts on refresh/device changes
+const profilesStore = new Map<string, any>();
+
+// SAVE PROFILE SNAPSHOT TO SERVER MEMORY
+app.post("/api/profiles/save", (req, res) => {
+  const { name, passcode, stats, tasks, history, goals, age, signupTime, secureToken } = req.body;
+  if (!name || !passcode) {
+    return res.status(400).json({ error: "Name and passcode are required for profile calibration sync." });
+  }
+
+  const key = String(name).trim().toLowerCase();
+  
+  // Save or update profile in memory store
+  profilesStore.set(key, {
+    session: {
+      name: String(name).trim(),
+      age: Number(age) || 0,
+      goals: String(goals || ""),
+      signupTime: signupTime || new Date().toISOString(),
+      secureToken: secureToken || `SEC-CAL-${Math.floor(Math.random() * 89999 + 10000)}`,
+      passcode: String(passcode),
+    },
+    stats: stats || null,
+    tasks: tasks || [],
+    history: history || []
+  });
+
+  return res.json({ success: true, message: `Account snapshot securely synced to server archive for ${name}.` });
+});
+
+// LOAD PROFILE FROM SERVER MEMORY
+app.post("/api/profiles/login", (req, res) => {
+  const { name, passcode } = req.body;
+  if (!name || !passcode) {
+    return res.status(400).json({ error: "Name and passcode are required to re-establish identity link." });
+  }
+
+  const key = String(name).trim().toLowerCase();
+  const profile = profilesStore.get(key);
+
+  if (!profile) {
+    return res.status(401).json({ error: "Identity profile not found in active telemetry databases." });
+  }
+
+  if (profile.session.passcode !== String(passcode)) {
+    return res.status(401).json({ error: "Access credentials reject: secure passcode signature mismatch." });
+  }
+
+  return res.json({
+    success: true,
+    session: profile.session,
+    stats: profile.stats,
+    tasks: profile.tasks,
+    history: profile.history
+  });
+});
+
+// GET SPOTIFY AUTHORIZATION URL
+app.get("/api/auth/spotify/url", (req, res) => {
+  const clientId = process.env.SPOTIFY_CLIENT_ID;
+  const clientSecret = process.env.SPOTIFY_CLIENT_SECRET;
+  const queryOrigin = req.query.origin || 'http://localhost:3000';
+
+  if (!clientId || !clientSecret) {
+    return res.json({
+      mock: true,
+      url: null,
+      message: "SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET environment variables are not set in the Secrets panel."
+    });
+  }
+
+  const redirectUri = `${queryOrigin}/auth/spotify/callback`;
+  const scopes = [
+    "user-read-private",
+    "user-read-email",
+    "user-read-playback-state",
+    "user-modify-playback-state",
+    "user-read-currently-playing",
+    "playlist-read-private",
+    "playlist-read-collaborative"
+  ].join(" ");
+
+  const authorizationUrl = `https://accounts.spotify.com/authorize?${new URLSearchParams({
+    client_id: clientId,
+    response_type: "code",
+    redirect_uri: redirectUri,
+    scope: scopes,
+    show_dialog: "true"
+  }).toString()}`;
+
+  return res.json({
+    mock: false,
+    url: authorizationUrl
+  });
+});
+
+// SPOTIFY OAUTH CALLBACK
+app.get(["/auth/spotify/callback", "/auth/spotify/callback/"], async (req, res) => {
+  const code = req.query.code;
+  const clientId = process.env.SPOTIFY_CLIENT_ID;
+  const clientSecret = process.env.SPOTIFY_CLIENT_SECRET;
+  
+  const origin = `${req.protocol}://${req.get('host')}`;
+
+  if (!code) {
+    return res.send(`
+      <html>
+        <body style="background: #050505; color: #f43f5e; font-family: monospace; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0;">
+          <div style="text-align: center; border: 1px solid #e11d48; padding: 24px; border-radius: 8px; background: #0f0507;">
+            <h3>Spotify Auth Failed</h3>
+            <p>Authorization code was not returned by Spotify.</p>
+            <button onclick="window.close()" style="background: #e11d48; color: white; border: none; padding: 8px 16px; border-radius: 4px; font-weight: bold; cursor: pointer;">Close Window</button>
+          </div>
+        </body>
+      </html>
+    `);
+  }
+
+  try {
+    const redirectUri = `${origin}/auth/spotify/callback`;
+    const tokenResponse = await fetch("https://accounts.spotify.com/api/token", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Authorization": "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64")
+      },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: String(code),
+        redirect_uri: redirectUri
+      })
+    });
+
+    const tokens = await tokenResponse.json();
+
+    if (!tokenResponse.ok) {
+      console.error("[Spotify Token Exchange Error]", tokens);
+      throw new Error(tokens.error_description || tokens.error || "Token exchange failed");
+    }
+
+    res.send(`
+      <html>
+        <body style="background: #050505; color: #10b981; font-family: monospace; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0;">
+          <div style="text-align: center; border: 1px solid #059669; padding: 24px; border-radius: 8px; background: #040d0a;">
+            <h3 style="color: #111827; background: #10b981; display: inline-block; padding: 4.5px 12px; border-radius: 4px; font-weight: bold;">Spotify Connected</h3>
+            <p style="margin-top: 15px; color: #9ca3af; font-size: 13px;">Verifying telemetry link. This panel closes automatically...</p>
+            <script>
+              const payload = {
+                type: 'SPOTIFY_AUTH_SUCCESS',
+                tokens: ${JSON.stringify(tokens)}
+              };
+              if (window.opener) {
+                window.opener.postMessage(payload, '*');
+                window.close();
+              } else {
+                localStorage.setItem('spotify_pending_tokens', JSON.stringify(tokens));
+                window.location.href = '/';
+              }
+            </script>
+          </div>
+        </body>
+      </html>
+    `);
+  } catch (error: any) {
+    console.error("[Spotify Auth Error]", error);
+    res.send(`
+      <html>
+        <body style="background: #050505; color: #ef4444; font-family: monospace; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0;">
+          <div style="text-align: center; border: 1px solid #ef4444; padding: 24px; border-radius: 8px; background: #18080a;">
+            <h3 style="color: #ef4444;">Exchange Handshake Defect</h3>
+            <p style="font-size: 11px; color: #9ca3af; margin: 15px 0;">Error detail: ${error.message || String(error)}</p>
+            <button onclick="window.close()" style="background: #ef4444; color: white; border: none; padding: 8px 16px; border-radius: 4px; font-weight: bold; cursor: pointer;">Close Window</button>
+          </div>
+        </body>
+      </html>
+    `);
+  }
+});
+
 // Setup Vite & Static Assets serving
 async function setupServer() {
   if (process.env.NODE_ENV !== "production") {

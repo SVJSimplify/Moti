@@ -91,7 +91,7 @@ export default function CreateTaskModal({ isOpen, onClose, onCreate }: CreateTas
                    value={title}
                    onChange={(e) => setTitle(e.target.value)}
                    placeholder="e.g. Implement Core Authentication Logic"
-                   autocomplete="off"
+                   autoComplete="off"
                    className="w-full bg-[#070709] border border-neutral-800 focus:border-cyan-500 rounded-md p-2.5 text-xs text-white placeholder-neutral-700 focus:outline-none focus:ring-1 focus:ring-cyan-500 transition-all"
                 />
               </div>

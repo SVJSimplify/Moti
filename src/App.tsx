@@ -15,7 +15,11 @@ import {
   ArrowRight,
   User,
   Power,
-  RotateCcw
+  RotateCcw,
+  Database,
+  Download,
+  Upload,
+  RefreshCw
 } from "lucide-react";
 import { 
   Rank, 
@@ -31,6 +35,7 @@ import TaskCard from "./components/TaskCard";
 import CreateTaskModal from "./components/CreateTaskModal";
 import FocusMonitor from "./components/FocusMonitor";
 import SignupGate from "./components/SignupGate";
+import SpotifyPlayer from "./components/SpotifyPlayer";
 
 // Precise defaults for premium appearance on first boot
 const DEFAULT_TASKS: Task[] = [
@@ -93,6 +98,15 @@ export default function App() {
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [session, setSession] = useState<UserSession | null>(null);
   
+  const [theme, setTheme] = useState<string>(() => {
+    return localStorage.getItem("velocity_app_theme") || "slate";
+  });
+
+  useEffect(() => {
+    localStorage.setItem("velocity_app_theme", theme);
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+  
   // Tab/Navigation structure
   const [currentTab, setCurrentTab] = useState<"workspace" | "standing" | "ledger">("workspace");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -107,17 +121,51 @@ export default function App() {
   // Check if GEMINI_API_KEY bypass or fallback will occur (can be true if local fallback is forced)
   const [isBypassMode, setIsBypassMode] = useState(false);
 
+  // Synchronize dynamic status snapshot updates to the cloud archives securely
+  const syncProfileToServer = async (
+    curSession: UserSession, 
+    curStats: UserStats, 
+    curTasks: Task[], 
+    curHistory: HistoryEvent[]
+  ) => {
+    if (!curSession || !curSession.passcode) return;
+    try {
+      await fetch("/api/profiles/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: curSession.name,
+          passcode: curSession.passcode,
+          stats: curStats,
+          tasks: curTasks,
+          history: curHistory,
+          goals: curSession.goals,
+          age: curSession.age,
+          signupTime: curSession.signupTime,
+          secureToken: curSession.secureToken
+        })
+      });
+    } catch (e) {
+      // Offline fallback is expected and handled silently
+    }
+  };
+
   // Load state from localStorage on init
   useEffect(() => {
     try {
-      const savedTasks = localStorage.getItem("velocity_tasks");
-      const savedStats = localStorage.getItem("velocity_stats");
-      const savedHistory = localStorage.getItem("velocity_history");
       const savedSession = localStorage.getItem("velocity_session");
+      let parsedSession: UserSession | null = null;
 
       if (savedSession) {
-        setSession(JSON.parse(savedSession));
+        parsedSession = JSON.parse(savedSession);
+        setSession(parsedSession);
       }
+
+      const suffix = parsedSession ? `_${parsedSession.name.trim().toLowerCase()}` : "";
+
+      const savedTasks = localStorage.getItem(`velocity_tasks${suffix}`) || localStorage.getItem("velocity_tasks");
+      const savedStats = localStorage.getItem(`velocity_stats${suffix}`) || localStorage.getItem("velocity_stats");
+      const savedHistory = localStorage.getItem(`velocity_history${suffix}`) || localStorage.getItem("velocity_history");
 
       if (savedTasks) setTasks(JSON.parse(savedTasks));
       else setTasks(DEFAULT_TASKS);
@@ -143,20 +191,32 @@ export default function App() {
   useEffect(() => {
     if (tasks.length > 0) {
       localStorage.setItem("velocity_tasks", JSON.stringify(tasks));
+      if (session) {
+        localStorage.setItem(`velocity_tasks_${session.name.trim().toLowerCase()}`, JSON.stringify(tasks));
+        syncProfileToServer(session, stats, tasks, history);
+      }
     }
-  }, [tasks]);
+  }, [tasks, session]);
 
   useEffect(() => {
     if (stats.lastDecayCheckTime > 0) {
       localStorage.setItem("velocity_stats", JSON.stringify(stats));
+      if (session) {
+        localStorage.setItem(`velocity_stats_${session.name.trim().toLowerCase()}`, JSON.stringify(stats));
+        syncProfileToServer(session, stats, tasks, history);
+      }
     }
-  }, [stats]);
+  }, [stats, session]);
 
   useEffect(() => {
     if (history.length > 0) {
       localStorage.setItem("velocity_history", JSON.stringify(history));
+      if (session) {
+        localStorage.setItem(`velocity_history_${session.name.trim().toLowerCase()}`, JSON.stringify(history));
+        syncProfileToServer(session, stats, tasks, history);
+      }
     }
-  }, [history]);
+  }, [history, session]);
 
   // Dynamic Rank thresholds helper
   const evaluateRankForPoints = (points: number): Rank => {
@@ -695,6 +755,43 @@ export default function App() {
     });
   };
 
+  const handleRewardXP = (amount: number, reason: string) => {
+    let currentExp = stats.exp + amount;
+    let userLevel = stats.level;
+    let targetExpNeeded = stats.expNeeded;
+
+    while (currentExp >= targetExpNeeded) {
+      currentExp -= targetExpNeeded;
+      userLevel += 1;
+      targetExpNeeded = userLevel * 1000;
+    }
+
+    const updatedStats: UserStats = {
+      ...stats,
+      level: userLevel,
+      exp: currentExp,
+      expNeeded: targetExpNeeded,
+    };
+
+    setStats(updatedStats);
+
+    const newEvent: HistoryEvent = {
+      id: `history_reward_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      type: "focus_session",
+      title: "AUDIO DECK CALIBRATED",
+      description: `${reason.toUpperCase()}. Gained +${amount} EXP calibration points.`,
+      expGained: amount,
+      rankPointsDelta: 0,
+    };
+    setHistory(prev => [newEvent, ...prev]);
+
+    setSystemMessage({
+      text: `Sync calibration complete: ${reason}. Gained +${amount} EXP!`,
+      type: "success"
+    });
+  };
+
   const handleLogout = () => {
     localStorage.removeItem("velocity_session");
     setSession(null);
@@ -707,11 +804,37 @@ export default function App() {
   if (!session) {
     return (
       <SignupGate
-        onCompleteSignup={(sessionData) => {
+        onCompleteAuth={(sessionData, customStats, customTasks, customHistory) => {
           setSession(sessionData);
           localStorage.setItem("velocity_session", JSON.stringify(sessionData));
+
+          const user = sessionData.name.trim().toLowerCase();
+
+          // Set active loaded state from parameter values or user-scoped localStorage backings
+          const loadedStats = customStats || (localStorage.getItem(`velocity_stats_${user}`) ? JSON.parse(localStorage.getItem(`velocity_stats_${user}`)!) : null);
+          const loadedTasks = customTasks || (localStorage.getItem(`velocity_tasks_${user}`) ? JSON.parse(localStorage.getItem(`velocity_tasks_${user}`)!) : null);
+          const loadedHistory = customHistory || (localStorage.getItem(`velocity_history_${user}`) ? JSON.parse(localStorage.getItem(`velocity_history_${user}`)!) : null);
+
+          if (loadedStats) {
+            setStats(loadedStats);
+          } else {
+            setStats(DEFAULT_STATS);
+          }
+
+          if (loadedTasks) {
+            setTasks(loadedTasks);
+          } else {
+            setTasks(DEFAULT_TASKS);
+          }
+
+          if (loadedHistory) {
+            setHistory(loadedHistory);
+          } else {
+            setHistory(DEFAULT_HISTORY);
+          }
+
           setSystemMessage({
-            text: `Operator authenticated. Cognitive connection linked for ${sessionData.name}.`,
+            text: `Operator authenticated. Cognitive connection linked for ${sessionData.name}. Welcome back.`,
             type: "success"
           });
         }}
@@ -722,14 +845,14 @@ export default function App() {
   const activeTaskObj = tasks.find((t) => t.id === activeTaskId);
 
   return (
-    <div className="flex flex-col md:flex-row min-h-screen bg-[#050505] text-[#e0e0e0] font-sans antialiased">
+    <div className="flex flex-col md:flex-row min-h-screen theme-bg-app text-[#e0e0e0] font-sans antialiased">
       
       {/* LEFT COLUMN: Sidebar Navigation Module */}
-      <aside className="w-full md:w-24 bg-[#0a0a0a] border-b md:border-b-0 md:border-r border-[#1a1a1a] flex md:flex-col items-center py-5 md:py-8 justify-between md:justify-start gap-6 md:gap-10 px-6 md:px-0">
+      <aside className="w-full md:w-24 theme-bg-sidebar border-b md:border-b-0 md:border-r theme-border flex md:flex-col items-center py-5 md:py-8 justify-between md:justify-start gap-6 md:gap-10 px-6 md:px-0">
         
         {/* Logo Shield Accent */}
-        <div className="w-10 h-10 rounded bg-[#1a1a1a] border border-[#333] flex items-center justify-center">
-          <div className="w-4 h-4 bg-cyan-500 rounded-full shadow-[0_0_12px_rgba(6,182,212,0.6)]"></div>
+        <div className="w-10 h-10 rounded theme-bg-card border theme-border-card flex items-center justify-center">
+          <div className="w-4 h-4 bg-[var(--theme-accent)] rounded-full shadow-[0_0_12px_var(--theme-glow-color)]"></div>
         </div>
 
         {/* Action Tabs */}
@@ -740,7 +863,7 @@ export default function App() {
             title="Active Task Workspace"
             className={`w-9 h-9 rounded flex items-center justify-center transition-all duration-300 ${
               currentTab === "workspace"
-                ? "border border-cyan-500 bg-cyan-500/10 text-cyan-400"
+                ? "border theme-accent-border theme-accent-bg theme-accent-text"
                 : "border border-zinc-800 text-zinc-500 hover:text-zinc-300"
             }`}
           >
@@ -753,7 +876,7 @@ export default function App() {
             title="Standing Profile"
             className={`w-9 h-9 rounded flex items-center justify-center transition-all duration-300 ${
               currentTab === "standing"
-                ? "border border-cyan-500 bg-cyan-500/10 text-cyan-400"
+                ? "border theme-accent-border theme-accent-bg theme-accent-text"
                 : "border border-zinc-800 text-zinc-500 hover:text-zinc-300"
             }`}
           >
@@ -766,8 +889,8 @@ export default function App() {
             title="Activity Ledger Logs"
             className={`w-9 h-9 rounded flex items-center justify-center transition-all duration-300 ${
               currentTab === "ledger"
-                ? "border border-cyan-500 bg-cyan-500/10 text-cyan-400"
-                : "border border-zinc-800 text-zinc-500 hover:text-zinc-300"
+                ? "border theme-accent-border theme-accent-bg theme-accent-text"
+                : "border border-zinc-805 text-zinc-500 hover:text-zinc-300"
             }`}
           >
             <History size={15} />
@@ -809,38 +932,64 @@ export default function App() {
       <main className="flex-1 flex flex-col min-w-0">
         
         {/* Header telemetry and profile */}
-        <header className="h-auto md:h-24 border-b border-[#1a1a1a] p-6 md:px-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <header className="h-auto md:h-24 border-b theme-border p-6 md:px-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <h1 className="text-[10px] uppercase tracking-[0.25em] text-zinc-500 mb-1 font-mono">Current Standing Protocol</h1>
             <div className="flex items-center gap-4 flex-wrap">
-              <span className="text-xl md:text-2xl font-light tracking-tight text-white uppercase">
+              <span className="text-xl md:text-2xl font-light tracking-tight text-white theme-text-primary uppercase">
                 {stats.rank} // GRADE {Math.floor(stats.rankPoints / 100) + 1}
               </span>
-              <span className="px-2 py-0.5 bg-cyan-950/20 text-cyan-400 text-[9px] font-mono border border-cyan-500/30 rounded uppercase">
+              <span className="px-2 py-0.5 bg-cyan-950/20 theme-accent-bg text-cyan-400 theme-accent-text text-[9px] font-mono border border-cyan-500/30 theme-accent-border rounded uppercase">
                 LVL {stats.level}
               </span>
-              <span className="text-zinc-600">//</span>
-              <span className="text-[10px] text-zinc-400 font-mono">
+              <span className="text-zinc-650">//</span>
+              <span className="text-[10px] text-zinc-400 theme-text-secondary font-mono">
                 {stats.rankPoints} RANK POINTS
               </span>
             </div>
           </div>
 
-          {/* Quick Stats Telemetry metrics */}
-          <div className="flex items-center gap-4 md:gap-6">
+          {/* Quick Stats Telemetry metrics & Custom Theme Picker */}
+          <div className="flex items-center gap-4 md:gap-6 flex-wrap">
+            
+            {/* Custom Theme Picker Panel */}
+            <div className="flex items-center gap-2 border border-zinc-900 theme-border bg-[#0a0a0c] theme-bg-card p-2 rounded-lg text-xs leading-none">
+              <span className="text-[9px] font-mono text-zinc-500 theme-text-muted uppercase tracking-wider font-bold">Theme:</span>
+              <div className="flex items-center gap-1.5">
+                {[
+                  { id: "slate", name: "Slate", color: "bg-cyan-500 border-cyan-400" },
+                  { id: "midnight", name: "Midnight", color: "bg-violet-500 border-violet-400" },
+                  { id: "emerald", name: "Emerald", color: "bg-emerald-500 border-emerald-400" },
+                  { id: "amber", name: "Amber", color: "bg-amber-500 border-amber-400" },
+                  { id: "light", name: "Light", color: "bg-stone-200 border-zinc-400 text-black" },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => setTheme(t.id)}
+                    title={`Apply ${t.name} Theme`}
+                    className={`w-3.5 h-3.5 rounded-full border transition-all duration-200 focus:outline-none ${t.color} ${
+                      theme === t.id ? "scale-140 ring-1 ring-white" : "opacity-60 hover:opacity-100"
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="h-8 w-[1px] bg-zinc-800 hidden md:block"></div>
+
             <div className="text-right leading-none hidden xl:block">
               <p className="text-[9px] text-zinc-500 uppercase tracking-wider mb-1 font-mono">Linked Operator</p>
-              <p className="text-xs font-mono text-cyan-400 font-semibold uppercase">{session?.name}</p>
+              <p className="text-xs font-mono text-cyan-400 theme-accent-text font-semibold uppercase">{session?.name}</p>
             </div>
             <div className="h-8 w-[1px] bg-zinc-800 hidden xl:block"></div>
             <div className="text-right leading-none">
               <p className="text-[9px] text-zinc-500 uppercase tracking-wider mb-1 font-mono">Consistency Streak</p>
-              <p className="text-base font-mono text-emerald-400 font-bold">{stats.dailyStreak} DAYS</p>
+              <p className="text-base font-mono text-emerald-400 theme-success-text font-bold">{stats.dailyStreak} DAYS</p>
             </div>
             <div className="h-8 w-[1px] bg-zinc-800"></div>
             <div className="text-right leading-none">
               <p className="text-[9px] text-zinc-500 uppercase tracking-wider mb-1 font-mono">Completed Actions</p>
-              <p className="text-base font-mono text-white">{stats.totalCompletedTasks}</p>
+              <p className="text-base font-mono text-white theme-text-primary">{stats.totalCompletedTasks}</p>
             </div>
           </div>
         </header>
@@ -873,15 +1022,18 @@ export default function App() {
         <div className="flex-1 p-6 md:p-10 overflow-y-auto">
           {activeTaskId && activeTaskObj ? (
             
-            /* Focus Room Monitor */
-            <FocusMonitor
-              task={activeTaskObj}
-              isBypassMode={isBypassMode}
-              onPauseToggle={handlePauseToggle}
-              onStopSession={handleStopSession}
-              onPresenceFailed={handlePresenceFailed}
-              onCompleteWithProof={handleCompleteWithProof}
-            />
+            /* Focus Room Monitor with Focus Sound Mixer right underneath */
+            <div className="space-y-6">
+              <FocusMonitor
+                task={activeTaskObj}
+                isBypassMode={isBypassMode}
+                onPauseToggle={handlePauseToggle}
+                onStopSession={handleStopSession}
+                onPresenceFailed={handlePresenceFailed}
+                onCompleteWithProof={handleCompleteWithProof}
+              />
+              <SpotifyPlayer onRewardXP={handleRewardXP} />
+            </div>
 
           ) : (
 
@@ -910,6 +1062,9 @@ export default function App() {
                       NEW PROTOCOL
                     </button>
                   </div>
+
+                  {/* Built-in Spotify & Procedural Focus Sound Deck */}
+                  <SpotifyPlayer onRewardXP={handleRewardXP} />
 
                   {/* Task blueprint grid list */}
                   {tasks.length === 0 ? (
@@ -960,6 +1115,119 @@ export default function App() {
                     onTriggerDecayCheck={() => triggerInactivityCheck()}
                     onSimulateInactivity={handleSimulateInactivity}
                   />
+
+                  {/* Operator Backup/Sync Core Grid Panel */}
+                  <div className="mt-8 bg-[#0a0a0c] border border-zinc-900 rounded-xl p-6 space-y-4 max-w-full text-left">
+                    <div className="flex items-center gap-2 border-b border-zinc-900 pb-3">
+                      <Database className="text-cyan-500 w-4 h-4" />
+                      <div>
+                        <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-white">Identity Core Cryptography Panel</h3>
+                        <p className="text-[10px] text-zinc-550 font-mono font-medium">// BACKUP PROTOCOL SYSTEM</p>
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-zinc-400 leading-relaxed max-w-2xl">
+                      Your operator ranking is tied directly to this machine's local database. To prevent loss of EXP metrics, level indices, or verified logs upon cache clears (such as on Cloudflare Pages static environments), download your secure **Identity Core backup** periodically.
+                    </p>
+
+                    <div className="flex flex-wrap gap-3 pt-1">
+                      {/* Export Identity Core file download */}
+                      <button
+                        onClick={() => {
+                          const exportData = {
+                            session,
+                            stats,
+                            tasks,
+                            history
+                          };
+                          const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(exportData, null, 2));
+                          const downloadAnchor = document.createElement('a');
+                          downloadAnchor.setAttribute("href", dataStr);
+                          downloadAnchor.setAttribute("download", `velocity_identity_core_${session?.name || 'operator'}.json`);
+                          document.body.appendChild(downloadAnchor);
+                          downloadAnchor.click();
+                          downloadAnchor.remove();
+                          setSystemMessage({ text: "Identity core decrypted and exported. Save this file to restore progress elsewhere.", type: "success" });
+                        }}
+                        className="py-2.5 px-4 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-cyan-400 font-mono text-[10px] uppercase font-bold tracking-wider rounded transition flex items-center gap-2"
+                      >
+                        <Download size={12} />
+                        EXPORT IDENTITY CORE (.JSON)
+                      </button>
+
+                      {/* Import Identity Core file upload */}
+                      <label className="cursor-pointer py-2.5 px-4 bg-zinc-900 hover:bg-[#12141c] border border-zinc-800 text-emerald-400 font-mono text-[10px] uppercase font-bold tracking-wider rounded transition flex items-center gap-2">
+                        <Upload size={12} />
+                        IMPORT IDENTITY CORE (.JSON)
+                        <input
+                          type="file"
+                          accept=".json"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = (evt) => {
+                              try {
+                                const raw = evt.target?.result as string;
+                                const backup = JSON.parse(raw);
+                                if (backup && backup.session && backup.session.name && backup.session.passcode) {
+                                  setSession(backup.session);
+                                  localStorage.setItem("velocity_session", JSON.stringify(backup.session));
+                                  setStats(backup.stats || DEFAULT_STATS);
+                                  setTasks(backup.tasks || DEFAULT_TASKS);
+                                  setHistory(backup.history || DEFAULT_HISTORY);
+                                  setSystemMessage({ text: "Identity core parsed successfully. Reconfigured active session telemetry indices.", type: "success" });
+                                } else {
+                                  setSystemMessage({ text: "Defective file structure. Restructure parameters not detected.", type: "error" });
+                                }
+                              } catch {
+                                setSystemMessage({ text: "JSON decode failure. Verify copy syntax.", type: "error" });
+                              }
+                            };
+                            reader.readAsText(file);
+                          }}
+                        />
+                      </label>
+
+                      {/* Manual Cloud Sync anchor */}
+                      <button
+                        onClick={async () => {
+                          if (session) {
+                            setSystemMessage({ text: "Broadcasting identity core to network cloud server...", type: "info" });
+                            try {
+                              const res = await fetch("/api/profiles/save", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  name: session.name,
+                                  passcode: session.passcode,
+                                  stats: stats,
+                                  tasks: tasks,
+                                  history: history,
+                                  goals: session.goals,
+                                  age: session.age,
+                                  signupTime: session.signupTime,
+                                  secureToken: session.secureToken
+                                })
+                              });
+                              if (res.ok) {
+                                setSystemMessage({ text: "Core Database Synced: Cloud snap archive generated successfully.", type: "success" });
+                              } else {
+                                throw new Error();
+                              }
+                            } catch {
+                              setSystemMessage({ text: "Cloud sync failed. Running in single-operator offline sandbox mode.", type: "error" });
+                            }
+                          }
+                        }}
+                        className="py-2.5 px-4 bg-zinc-950 hover:bg-zinc-900 border border-zinc-900 hover:border-cyan-800/30 text-zinc-400 hover:text-cyan-400 font-mono text-[10px] uppercase font-bold tracking-wider rounded transition flex items-center gap-2"
+                      >
+                        <RefreshCw size={11} className="text-cyan-500" />
+                        CLOUD SYNC TELEMETRY
+                      </button>
+                    </div>
+                  </div>
                 </motion.div>
               )}
 
