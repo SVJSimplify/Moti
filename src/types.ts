@@ -83,6 +83,27 @@ export interface LeaderboardPlayer {
   streak: number;
 }
 
+export interface BloodlineMember {
+  name: string;
+  rankPoints: number;
+  rank: Rank;
+  isCurrentUser?: boolean;
+  avatarColor: string;
+  streak: number;
+  joinedAt: string;
+}
+
+export interface Bloodline {
+  id: string;
+  name: string;
+  motto: string;
+  focusGoal: string;
+  totalPoints: number;
+  members: BloodlineMember[];
+  createdBy: string;
+  dateCreated: string;
+}
+
 
 export interface HistoryEvent {
   id: string;

@@ -619,36 +619,30 @@ export default function SpotifyPlayer({ onRewardXP }: SpotifyPlayerProps = {}) {
               }}
               className={`px-2 py-1 rounded transition flex items-center gap-1 focus:outline-none ${
                 activeDeck === "SPOTIFY"
-                  ? "bg-cyan-950/40 text-cyan-400 theme-accent-text"
-                  : "text-zinc-500 hover:text-white"
+                  ? "bg-indigo-950/20 text-indigo-400 theme-accent-text"
+                  : "text-zinc-500 hover:text-indigo-400"
               }`}
             >
-              <Radio size={10} />
-              <span>SPOTIFY CORES</span>
+              <Lock size={10} className="text-indigo-400" />
+              <span>SPOTIFY (COMING SOON)</span>
             </button>
           </div>
         </div>
 
         {/* Live Video / Audio Render Container */}
-        {activeDeck === "SPOTIFY" && !accessToken ? (
-          /* Locked Spotify Dashboard Panel */
-          <div className="p-8 border border-dashed border-zinc-850 theme-border text-center rounded bg-[#030305] theme-bg-app flex flex-col items-center justify-center space-y-4">
-            <div className="w-12 h-12 bg-zinc-900/60 rounded-full flex items-center justify-center border border-zinc-800 theme-border">
-              <Lock size={18} className="text-zinc-500" />
+        {activeDeck === "SPOTIFY" ? (
+          /* Locked Spotify Dashboard Panel - COMING SOON */
+          <div className="p-8 border border-dashed border-indigo-950/40 text-center rounded bg-[#040407] flex flex-col items-center justify-center space-y-4 shadow-inner">
+            <div className="w-12 h-12 bg-indigo-950/20 rounded-full flex items-center justify-center border border-indigo-900/30 animate-pulse">
+              <Lock size={18} className="text-indigo-400" />
             </div>
-            <div className="space-y-1 max-w-md">
-              <h4 className="text-xs font-mono font-bold text-white theme-text-primary uppercase tracking-widest">SPOTIFY ACCESS DISCONNECTED</h4>
-              <p className="text-[10px] text-zinc-500 theme-text-muted leading-relaxed">
-                Spotify developer modules are secure and restricted. Establish a valid developer telemetry link to unlock curated music channels and synchronize custom audio decks.
+            <div className="space-y-2 max-w-md">
+              <span className="text-[8px] font-mono tracking-widest text-indigo-400 font-bold uppercase block px-1.5 py-0.5 bg-indigo-950/30 rounded border border-indigo-900/45 mx-auto w-fit">🔒 COMING SOON</span>
+              <h4 className="text-xs font-mono font-bold text-white uppercase tracking-widest pt-1">Spotify Playlist Sync Offline</h4>
+              <p className="text-[10px] text-zinc-500 leading-relaxed font-sans">
+                Full standalone integration with Spotify SDK is currently in development. To protect your authorization telemetry metrics without requiring heavy central database servers, Spotify syncing keys will launch soon in our client-side expansion.
               </p>
             </div>
-            <button
-              onClick={handleConnectSpotify}
-              className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-mono font-bold text-[10px] uppercase rounded transition tracking-wider flex items-center gap-1.5 focus:outline-none shadow-md mt-2"
-            >
-              <Tv size={11} className="animate-pulse" />
-              <span>Authenticate Spotify Account</span>
-            </button>
           </div>
         ) : (
           /* Active Interactive Deck */
@@ -1005,59 +999,19 @@ export default function SpotifyPlayer({ onRewardXP }: SpotifyPlayerProps = {}) {
                 </>
               )}
 
-              {activeDeck === "SPOTIFY" && accessToken && (
-                <>
-                  {/* Curated Spotify Playlists */}
-                  <div className="space-y-1">
-                    <span className="text-[8px] font-mono text-indigo-400 font-bold tracking-widest block uppercase px-1 text-left">🔒 Curated Spotify Cores</span>
-                    {spotifyPlaylists.map((pl) => (
-                      <div
-                        key={pl.id}
-                        className={`p-2 rounded border transition duration-150 flex items-center justify-between gap-1 w-full text-left relative font-mono group ${
-                          selectedPlaylist.id === pl.id 
-                            ? "bg-indigo-950/20 border-indigo-850 text-indigo-400 animate-pulse" 
-                            : "bg-[#040405] theme-bg-app border-zinc-950 hover:bg-[#070709] hover:border-zinc-900 text-zinc-400"
-                        }`}
-                      >
-                        <button
-                          onClick={() => handleSelectPlaylist(pl)}
-                          className="w-full text-left flex flex-col focus:outline-none"
-                        >
-                          <div className="flex items-center justify-between w-full">
-                            <span className="text-[9.5px] font-bold tracking-tight uppercase truncate max-w-[130px]">{pl.name}</span>
-                            <span className="text-[7px] bg-zinc-900 border border-zinc-800 text-zinc-400 px-1 rounded">SPOTIFY</span>
-                          </div>
-                          <p className="text-[8.5px] text-zinc-550 leading-relaxed truncate mt-0.5">{pl.desc}</p>
-                        </button>
-                        
-                        {pl.category === "CUSTOM_USER" && (
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const updated = getCustomPlaylists("velocity_custom_playlists").filter(p => p.id !== pl.id);
-                              localStorage.setItem("velocity_custom_playlists", JSON.stringify(updated));
-                              setSpotifyPlaylists([...BACKUP_SPOTIFY_PLAYLISTS, ...updated]);
-                              if (selectedPlaylist.id === pl.id) {
-                                setSelectedPlaylist(BACKUP_SPOTIFY_PLAYLISTS[0]);
-                              }
-                              setSystemLog("Custom Spotify board deleted.");
-                            }}
-                            className="text-zinc-650 hover:text-rose-500 p-1 opacity-0 group-hover:opacity-100 transition-opacity focus:outline-none"
-                            title="Delete Station"
-                          >
-                            <Trash2 size={10} />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </>
+              {activeDeck === "SPOTIFY" && (
+                <div className="p-4 border border-dashed border-indigo-950/30 bg-[#040406] rounded text-center space-y-1.5 font-mono">
+                  <span className="text-[8px] tracking-wider text-indigo-400 font-bold block uppercase">LOCK STATUS: SECURE</span>
+                  <p className="text-[9px] text-zinc-550 leading-normal">
+                    Interactive playlist indexes are offline. Standard classical and lofi ambient tracks are accessible through the custom YouTube deck inside normal parameters.
+                  </p>
+                </div>
               )}
 
             </div>
 
             {/* Embed Custom Stations action button (Only appropriate tabs) */}
-            {(activeDeck === "YOUTUBE" || (activeDeck === "SPOTIFY" && accessToken)) && (
+            {(activeDeck === "YOUTUBE") && (
               <button
                 onClick={() => setIsAddingPlaylist(true)}
                 className="w-full border border-dashed border-zinc-800 hover:border-emerald-500/40 text-zinc-500 hover:text-emerald-400 bg-zinc-950/20 hover:bg-emerald-950/5 py-1.5 rounded text-[9px] font-mono transition duration-300 uppercase tracking-widest flex items-center justify-center gap-1 focus:outline-none"

@@ -19,7 +19,9 @@ import {
   Database,
   Download,
   Upload,
-  RefreshCw
+  RefreshCw,
+  Users,
+  Search
 } from "lucide-react";
 import { 
   Rank, 
@@ -28,11 +30,13 @@ import {
   TaskDifficulty, 
   UserStats, 
   HistoryEvent,
-  UserSession
+  UserSession,
+  Bloodline
 } from "./types";
 import StatsDashboard from "./components/StatsDashboard";
 import TaskCard from "./components/TaskCard";
 import CreateTaskModal from "./components/CreateTaskModal";
+import RankHistoryChart from "./components/RankHistoryChart";
 import FocusMonitor from "./components/FocusMonitor";
 import SignupGate from "./components/SignupGate";
 import SpotifyPlayer from "./components/SpotifyPlayer";
@@ -40,6 +44,9 @@ import { calculateBlueprintIntegrity, checkOfflineProofValidation } from "./lib/
 import { getLeaderboardData, simulateCompetitorUpdates } from "./lib/leaderboard";
 import { ensureDailyTasks, updateDailyTaskProgress, generateDailyTasks } from "./lib/daily";
 import { LeaderboardPlayer, DailyTask } from "./types";
+import { getBloodlines, updateCurrentUserInClans, createBloodline as createClanFn, joinBloodline as joinClanFn, inviteSimulatedMemberToClan as recruitMemberFn } from "./lib/bloodlines";
+import BloodlinesClanPortal from "./components/BloodlinesClanPortal";
+import AISuggestions from "./components/AISuggestions";
 
 // Precise defaults for premium appearance on first boot
 const DEFAULT_TASKS: Task[] = [
@@ -101,6 +108,7 @@ export default function App() {
   const [stats, setStats] = useState<UserStats>(DEFAULT_STATS);
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [session, setSession] = useState<UserSession | null>(null);
+  const [bloodlines, setBloodlines] = useState<Bloodline[]>(() => getBloodlines());
 
   // Realtime offline/online checker
   const [isOnline, setIsOnline] = useState(() => typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -160,13 +168,53 @@ export default function App() {
     return localStorage.getItem("velocity_app_theme") || "slate";
   });
 
+  const [isAutoTheme, setIsAutoTheme] = useState<boolean>(() => {
+    const val = localStorage.getItem("velocity_auto_theme");
+    return val !== "false";
+  });
+
+  useEffect(() => {
+    localStorage.setItem("velocity_auto_theme", String(isAutoTheme));
+  }, [isAutoTheme]);
+
+  useEffect(() => {
+    if (!isAutoTheme) return;
+    const updateThemeByTime = () => {
+      const hour = new Date().getHours();
+      const targetTheme = (hour >= 18 || hour < 6) ? "midnight" : "slate";
+      if (theme !== targetTheme) {
+        setTheme(targetTheme);
+      }
+    };
+    updateThemeByTime();
+    const interval = setInterval(updateThemeByTime, 60000);
+    return () => clearInterval(interval);
+  }, [isAutoTheme, theme]);
+
   useEffect(() => {
     localStorage.setItem("velocity_app_theme", theme);
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  // Real-time task search and category filter states
+  const [taskSearchQuery, setTaskSearchQuery] = useState("");
+  const [selectedCategories, setSelectedCategories] = useState<TaskCategory[]>([]);
+
+  const filteredTasks = tasks.filter((task) => {
+    if (selectedCategories.length > 0 && !selectedCategories.includes(task.category)) {
+      return false;
+    }
+    if (taskSearchQuery.trim()) {
+      const q = taskSearchQuery.toLowerCase();
+      const matchesTitle = task.title.toLowerCase().includes(q);
+      const matchesDesc = task.description.toLowerCase().includes(q);
+      return matchesTitle || matchesDesc;
+    }
+    return true;
+  });
   
   // Tab/Navigation structure
-  const [currentTab, setCurrentTab] = useState<"workspace" | "standing" | "ledger">("workspace");
+  const [currentTab, setCurrentTab] = useState<"workspace" | "standing" | "ledger" | "bloodlines">("workspace");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
 
@@ -261,6 +309,9 @@ export default function App() {
       localStorage.setItem("velocity_stats", JSON.stringify(stats));
       if (session) {
         localStorage.setItem(`velocity_stats_${session.name.trim().toLowerCase()}`, JSON.stringify(stats));
+        setBloodlines((prevClans) => {
+          return updateCurrentUserInClans(prevClans, session.name, stats.rankPoints, stats.rank, stats.dailyStreak);
+        });
         syncProfileToServer(session, stats, tasks, history);
       }
     }
@@ -478,6 +529,51 @@ export default function App() {
         rankPoints: newRp,
         rank: newRank
       };
+    });
+  };
+
+  const handleCreateClan = (name: string, motto: string, focusGoal: string) => {
+    if (!session) return;
+    const newClan = createClanFn(
+      name,
+      motto,
+      focusGoal,
+      session.name,
+      stats.rankPoints,
+      stats.rank,
+      stats.dailyStreak
+    );
+    setBloodlines(getBloodlines());
+    setSystemMessage({
+      text: `Bloodline Clan Channels established: "${newClan.name}" is now operational. Alignment indexes online.`,
+      type: "success"
+    });
+  };
+
+  const handleJoinClan = (clanId: string) => {
+    if (!session) return;
+    const nextList = joinClanFn(
+      clanId,
+      session.name,
+      stats.rankPoints,
+      stats.rank,
+      stats.dailyStreak
+    );
+    setBloodlines(nextList);
+    const targetClan = nextList.find((b) => b.id === clanId);
+    setSystemMessage({
+      text: `Tactical alignment established! Enrolled inside Bloodline: "${targetClan?.name || "Target Clan"}".`,
+      type: "success"
+    });
+  };
+
+  const handleRecruitPeer = (clanId: string) => {
+    const nextList = recruitMemberFn(clanId);
+    setBloodlines(nextList);
+    const targetClan = nextList.find((b) => b.id === clanId);
+    setSystemMessage({
+      text: `Strategic recruitment completed: Similar-goals player peer has joined "${targetClan?.name}". Combined standings increased!`,
+      type: "success"
     });
   };
 
@@ -989,6 +1085,19 @@ export default function App() {
           >
             <History size={15} />
           </button>
+
+          <button
+            id="tab_nav_bloodlines"
+            onClick={() => setCurrentTab("bloodlines")}
+            title="Operator Board & Focus Bloodlines"
+            className={`w-9 h-9 rounded flex items-center justify-center transition-all duration-300 ${
+              currentTab === "bloodlines"
+                ? "border theme-accent-border theme-accent-bg theme-accent-text"
+                : "border border-zinc-805 text-zinc-500 hover:text-zinc-300"
+            }`}
+          >
+            <Users size={15} />
+          </button>
         </nav>
 
         {/* Mobile Profile Display & Logout */}
@@ -1047,26 +1156,42 @@ export default function App() {
           <div className="flex items-center gap-4 md:gap-6 flex-wrap">
             
             {/* Custom Theme Picker Panel */}
-            <div className="flex items-center gap-2 border border-zinc-900 theme-border bg-[#0a0a0c] theme-bg-card p-2 rounded-lg text-xs leading-none">
+            <div className="flex items-center gap-3 border border-zinc-900 theme-border bg-[#0a0a0c] theme-bg-card p-2 rounded-lg text-xs leading-none">
               <span className="text-[9px] font-mono text-zinc-500 theme-text-muted uppercase tracking-wider font-bold">Theme:</span>
               <div className="flex items-center gap-1.5">
                 {[
-                  { id: "slate", name: "Slate", color: "bg-cyan-500 border-cyan-400" },
-                  { id: "midnight", name: "Midnight", color: "bg-violet-500 border-violet-400" },
-                  { id: "emerald", name: "Emerald", color: "bg-emerald-500 border-emerald-400" },
-                  { id: "amber", name: "Amber", color: "bg-amber-500 border-amber-400" },
-                  { id: "light", name: "Light", color: "bg-stone-200 border-zinc-400 text-black" },
+                  { id: "slate", name: "Slate", color: "bg-cyan-500 border-cyan-400 font-sans" },
+                  { id: "midnight", name: "Midnight", color: "bg-violet-500 border-violet-400 font-sans" },
+                  { id: "emerald", name: "Emerald", color: "bg-emerald-500 border-emerald-400 font-sans" },
+                  { id: "amber", name: "Amber", color: "bg-amber-500 border-amber-400 font-sans" },
+                  { id: "light", name: "Light", color: "bg-stone-200 border-zinc-400 text-black font-sans" },
                 ].map((t) => (
                   <button
                     key={t.id}
-                    onClick={() => setTheme(t.id)}
+                    onClick={() => {
+                      setTheme(t.id);
+                      setIsAutoTheme(false);
+                    }}
                     title={`Apply ${t.name} Theme`}
-                    className={`w-3.5 h-3.5 rounded-full border transition-all duration-200 focus:outline-none ${t.color} ${
+                    className={`w-3.5 h-3.5 rounded-full border transition-all duration-200 focus:outline-none cursor-pointer ${t.color} ${
                       theme === t.id ? "scale-140 ring-1 ring-white" : "opacity-60 hover:opacity-100"
                     }`}
                   />
                 ))}
               </div>
+              <div className="h-4 w-[1px] bg-zinc-805"></div>
+              <button
+                onClick={() => setIsAutoTheme(!isAutoTheme)}
+                title="Toggle time-based theme swap: Midnight (Night) & Slate (Day)"
+                className={`flex items-center gap-1.5 font-mono text-[9px] font-medium py-0.5 px-2 rounded border cursor-pointer transition-all duration-250 ${
+                  isAutoTheme
+                    ? "bg-cyan-950/20 border-cyan-500/35 text-cyan-400"
+                    : "bg-black border-zinc-900 text-zinc-500 hover:text-zinc-400"
+                }`}
+              >
+                <Clock size={10} className={isAutoTheme ? "animate-pulse text-cyan-400" : "text-zinc-500"} />
+                <span>Auto: {isAutoTheme ? "ON" : "OFF"}</span>
+              </button>
             </div>
 
             <div className="h-8 w-[1px] bg-zinc-800 hidden md:block"></div>
@@ -1150,11 +1275,89 @@ export default function App() {
                     <button
                       id="launch_create_modal_btn"
                       onClick={() => setIsCreateOpen(true)}
-                      className="flex items-center gap-1.5 px-4 py-2 bg-white text-black font-mono font-bold text-xs uppercase tracking-wider hover:bg-neutral-200 transition-colors"
+                      className="flex items-center gap-1.5 px-4 py-2 bg-white text-black font-mono font-bold text-xs uppercase tracking-wider hover:bg-neutral-200 transition-colors cursor-pointer"
                     >
                       <Plus size={12} />
                       NEW PROTOCOL
                     </button>
+                  </div>
+
+                  {/* Realtime Search & Category Chips Filtering Unified Panel */}
+                  <div className="bg-[#070709] border border-zinc-900/60 rounded-xl p-4 flex flex-col md:flex-row md:items-center gap-4 justify-between">
+                    {/* Search Field */}
+                    <div className="relative w-full md:max-w-xs">
+                      <Search size={12} className="absolute left-3 top-3 text-zinc-550" />
+                      <input
+                        type="text"
+                        placeholder="Search workspace cards..."
+                        value={taskSearchQuery}
+                        onChange={(e) => setTaskSearchQuery(e.target.value)}
+                        className="w-full bg-black text-xs text-zinc-200 rounded pl-8.5 pr-10 py-2 border border-zinc-900 focus:border-cyan-500/50 focus:outline-none placeholder-zinc-655"
+                      />
+                      {taskSearchQuery && (
+                        <button
+                          onClick={() => setTaskSearchQuery("")}
+                          className="absolute right-2.5 top-2.5 hover:text-white text-zinc-500 text-[10px] font-mono cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Category Filter Chips */}
+                    <div className="flex items-center gap-2 flex-wrap text-xs md:justify-end">
+                      <span className="text-[10px] font-mono text-zinc-500 uppercase font-bold tracking-wider mr-1">Filter Categories:</span>
+                      <button
+                        onClick={() => setSelectedCategories([])}
+                        className={`px-2.5 py-1 rounded text-[10px] uppercase font-mono tracking-wider border cursor-pointer transition-all duration-155 ${
+                          selectedCategories.length === 0
+                            ? "bg-cyan-950/20 border-cyan-500/35 text-cyan-400"
+                            : "bg-black border-zinc-900 text-zinc-500 hover:text-zinc-300"
+                        }`}
+                      >
+                        ALL
+                      </button>
+                      {(["work", "fitness", "health", "learning", "finance", "other"] as TaskCategory[]).map((cat) => {
+                        const isActive = selectedCategories.includes(cat);
+                        const tagColors: Record<TaskCategory, string> = {
+                          work: "text-amber-400 border-amber-900/10",
+                          fitness: "text-orange-400 border-orange-900/10",
+                          health: "text-emerald-400 border-emerald-900/10",
+                          learning: "text-indigo-400 border-indigo-900/10",
+                          finance: "text-rose-400 border-rose-900/10",
+                          other: "text-slate-400 border-slate-900/10",
+                        };
+
+                        const activeColors: Record<TaskCategory, string> = {
+                          work: "bg-amber-950/30 border-amber-500/40 text-amber-300",
+                          fitness: "bg-orange-950/30 border-orange-500/40 text-orange-300",
+                          health: "bg-emerald-950/30 border-emerald-500/40 text-emerald-300",
+                          learning: "bg-indigo-950/30 border-indigo-500/40 text-indigo-300",
+                          finance: "bg-rose-950/30 border-rose-500/40 text-rose-300",
+                          other: "bg-slate-900 border-zinc-500/40 text-zinc-200",
+                        };
+
+                        return (
+                          <button
+                            key={cat}
+                            onClick={() => {
+                              if (isActive) {
+                                setSelectedCategories(selectedCategories.filter(c => c !== cat));
+                              } else {
+                                setSelectedCategories([...selectedCategories, cat]);
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded text-[10px] uppercase font-mono tracking-wider border cursor-pointer transition-all duration-150 ${
+                              isActive
+                                ? activeColors[cat]
+                                : `bg-black border-zinc-900 text-zinc-400 hover:text-zinc-200 hover:border-zinc-800`
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   {/* Daily Calibration Objectives Bar */}
@@ -1214,6 +1417,14 @@ export default function App() {
                   {/* Built-in Spotify & Procedural Focus Sound Deck */}
                   <SpotifyPlayer onRewardXP={handleRewardXP} />
 
+                  {/* AI Suggestion Panel */}
+                  <AISuggestions
+                    userGoals={session?.goals || ""}
+                    history={history}
+                    currentTasks={tasks}
+                    onDeployTask={handleCreateTask}
+                  />
+
                   {/* Task blueprint grid list */}
                   {tasks.length === 0 ? (
                     <div className="py-16 text-center border border-dashed border-zinc-800 rounded-xl max-w-xl mx-auto flex flex-col items-center justify-center p-6 space-y-4">
@@ -1228,14 +1439,30 @@ export default function App() {
                       </div>
                       <button
                         onClick={() => setIsCreateOpen(true)}
-                        className="py-1.5 px-3 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 font-mono text-xs uppercase tracking-widest"
+                        className="py-1.5 px-3 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 font-mono text-xs uppercase tracking-widest cursor-pointer"
                       >
                         LAUNCH DEPLOY MODAL
                       </button>
                     </div>
+                  ) : filteredTasks.length === 0 ? (
+                    <div className="py-12 text-center border border-dashed border-zinc-[#1a1a1a]/50 rounded-xl max-w-md mx-auto flex flex-col items-center justify-center p-6 space-y-3">
+                      <p className="text-xs font-semibold text-zinc-400 uppercase font-mono tracking-widest">No matching task flows recognized</p>
+                      <p className="text-[11px] text-zinc-550 leading-normal font-sans">
+                        No protocols match your search query or selected category filters. Refine criteria parameter keys or reset current filter tags.
+                      </p>
+                      <button
+                        onClick={() => {
+                          setTaskSearchQuery("");
+                          setSelectedCategories([]);
+                        }}
+                        className="py-1.5 px-3 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-zinc-350 text-[10px] font-mono uppercase tracking-wider rounded cursor-pointer"
+                      >
+                        Reset Filtration Filters
+                      </button>
+                    </div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                      {tasks.map((task) => (
+                      {filteredTasks.map((task) => (
                         <TaskCard
                           key={task.id}
                           task={task}
@@ -1264,6 +1491,11 @@ export default function App() {
                     onSimulateInactivity={handleSimulateInactivity}
                     leaderboard={leaderboard}
                   />
+
+                  {/* Historical Rank Points Progression Area */}
+                  <div className="mt-8">
+                    <RankHistoryChart currentPoints={stats.rankPoints} history={history} />
+                  </div>
 
                   {/* Operator Backup/Sync Core Grid Panel */}
                   <div className="mt-8 bg-[#0a0a0c] border border-zinc-900 rounded-xl p-6 space-y-4 max-w-full text-left">
@@ -1434,6 +1666,28 @@ export default function App() {
                       ))
                     )}
                   </div>
+                </motion.div>
+              )}
+
+              {currentTab === "bloodlines" && (
+                <motion.div
+                  key="bloodlines"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  className="max-w-6xl mx-auto"
+                >
+                  <BloodlinesClanPortal
+                    bloodlines={bloodlines}
+                    currentUserName={session?.name || "Anonymous OP"}
+                    currentUserPoints={stats.rankPoints}
+                    currentUserRank={stats.rank}
+                    currentUserStreak={stats.dailyStreak}
+                    isOnline={isOnline}
+                    onCreateClan={handleCreateClan}
+                    onJoinClan={handleJoinClan}
+                    onRecruitPeer={handleRecruitPeer}
+                  />
                 </motion.div>
               )}
             </AnimatePresence>

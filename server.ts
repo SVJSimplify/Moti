@@ -377,6 +377,163 @@ app.post("/api/profiles/login", (req, res) => {
   });
 });
 
+// GET AI-POWERED SUGGESTIONS TAILORED TO GOALS AND HISTORY
+app.post("/api/gemini/suggest", async (req, res) => {
+  const goals = sanitizeString(req.body.goals || "Establish general self-improvement milestones.");
+  const history = req.body.history || [];
+  const currentTasks = req.body.currentTasks || [];
+
+  try {
+    const ai = getAIClient();
+
+    const systemInstruction = 
+      "You are a hyper-intelligent personal optimization coach, goals strategist, and focus calibration assistant. " +
+      "Analyze the user's primary calibration goals, their recent task execution history, and current task workspace composition. " +
+      "Suggest 3 tailored, highly specific, and actionable new tasks that align perfectly with their trajectory. " +
+      "Do NOT suggest any tasks that are currently active or already completed. " +
+      "Ensure categories and difficulties match the specified exact string types. " +
+      "Your tone must be motivating, sharp, and concise. Do NOT use emojis.";
+
+    const prompt = 
+      `User Goals: ${goals}\n` +
+      `Recent History Logs: ${JSON.stringify(history.slice(0, 10))}\n` +
+      `Active Tasks: ${JSON.stringify(currentTasks.map((t: any) => ({ title: t.title, category: t.category })))}\n\n` +
+      `Suggest 3 new tasks structured as JSON matching the schema.`;
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3.5-flash",
+      contents: prompt,
+      config: {
+        systemInstruction,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            suggestions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { 
+                    type: Type.STRING,
+                    description: "Succinct, high-impact title of the recommended task (e.g., '10k Marathon Training Prep')"
+                  },
+                  description: { 
+                    type: Type.STRING,
+                    description: "Detailed step-by-step description of how to complete this task and provide evidence."
+                  },
+                  category: { 
+                    type: Type.STRING,
+                    description: "Must be exactly one of: 'work', 'fitness', 'health', 'learning', 'finance', 'other'."
+                  },
+                  difficulty: { 
+                    type: Type.STRING,
+                    description: "Must be exactly one of: 'easy', 'medium', 'hard', 'epic'."
+                  },
+                  estimatedMinutes: { 
+                    type: Type.INTEGER,
+                    description: "Estimated focus session commitment duration in minutes."
+                  },
+                  expAward: { 
+                    type: Type.INTEGER,
+                    description: "EXP reward representing challenge tier, generally from 15 to 120 EXP."
+                  },
+                  rationale: { 
+                    type: Type.STRING,
+                    description: "Explanation of why this task is personalized to their goals or completed history. Max 1 sentence."
+                  }
+                },
+                required: ["title", "description", "category", "difficulty", "estimatedMinutes", "expAward", "rationale"]
+              }
+            }
+          },
+          required: ["suggestions"]
+        }
+      }
+    });
+
+    const textOutput = response.text;
+    if (!textOutput) {
+      throw new Error("Empty suggestion response received from Gemini.");
+    }
+    const data = JSON.parse(textOutput.trim());
+    return res.json(data);
+  } catch (error: any) {
+    console.warn("AI suggestion failed, using high-fidelity fallback suggestions generator:", error);
+    
+    // Craft smart, contextual fallback suggestions based on goals category search keywords
+    const lowercaseGoals = goals.toLowerCase();
+    let fallbacks = [
+      {
+        title: "Calibrate High-Integrity Deep Focus Blocks",
+        description: "Engage in a 25-minute uninterrupted work sprint focused on your top priority item. Ensure browser alerts are completely silenced during this Deep Focus session.",
+        category: "work",
+        difficulty: "easy",
+        estimatedMinutes: 25,
+        expAward: 20,
+        rationale: "Selected as an baseline productivity baseline calibration for deep focus."
+      },
+      {
+        title: "Accelerate Technical Learning Modules",
+        description: "Read one engineering or academic documentation chapter related to your calibration goals, write down 3 conceptual takeaways, and commit them to memory.",
+        category: "learning",
+        difficulty: "medium",
+        estimatedMinutes: 45,
+        expAward: 40,
+        rationale: "Custom-aligned with your intent to expand modern cognitive and technical skill sets."
+      },
+      {
+        title: "Physical Refueling and Agility Run",
+        description: "Execute a target 15-minute cardiovascular physical challenge or high-intensity interval conditioning routine to oxygenate the brain core.",
+        category: "fitness",
+        difficulty: "medium",
+        estimatedMinutes: 15,
+        expAward: 35,
+        rationale: "Suggested to calibrate high neuro-cognitive agility performance indexes."
+      }
+    ];
+
+    // If fitness keywords are found
+    if (lowercaseGoals.includes("fit") || lowercaseGoals.includes("run") || lowercaseGoals.includes("sport") || lowercaseGoals.includes("body") || lowercaseGoals.includes("gym")) {
+      fallbacks[0] = {
+        title: "Target Cardiorespiratory Conditioning Session",
+        description: "Complete 30 minutes of high-intensity aerobic exercise, stretching, or heavy compound weights. Record starting/ending metrics.",
+        category: "fitness",
+        difficulty: "hard",
+        estimatedMinutes: 30,
+        expAward: 60,
+        rationale: "Directly recommended to align with your active fitness and performance progression aims."
+      };
+    }
+    // If learning keywords are found
+    if (lowercaseGoals.includes("learn") || lowercaseGoals.includes("code") || lowercaseGoals.includes("read") || lowercaseGoals.includes("book") || lowercaseGoals.includes("study") || lowercaseGoals.includes("develop")) {
+      fallbacks[1] = {
+        title: "System Design and Interactive Coding Challenge",
+        description: "Design or refactor a highly-modular block of code or solve an algorithms query. Focus on maximizing standard efficiency parameters.",
+        category: "learning",
+        difficulty: "hard",
+        estimatedMinutes: 60,
+        expAward: 75,
+        rationale: "Engineered specifically to test and advance your algorithmic coding capabilities."
+      };
+    }
+    // If financial keywords are found
+    if (lowercaseGoals.includes("finance") || lowercaseGoals.includes("money") || lowercaseGoals.includes("save") || lowercaseGoals.includes("budget") || lowercaseGoals.includes("investment")) {
+      fallbacks[2] = {
+        title: "Analyze Micro-Budget and Ledger Balances",
+        description: "Open your active expenses ledger, identify and cancel 2 unused subscriptions, and design an optimized allocation budget spreadsheet.",
+        category: "finance",
+        difficulty: "easy",
+        estimatedMinutes: 20,
+        expAward: 25,
+        rationale: "Tailored to assist in stabilizing systemic financial optimization vectors."
+      };
+    }
+
+    return res.json({ suggestions: fallbacks });
+  }
+});
+
 // GET SPOTIFY AUTHORIZATION URL
 app.get("/api/auth/spotify/url", (req, res) => {
   const clientId = process.env.SPOTIFY_CLIENT_ID;

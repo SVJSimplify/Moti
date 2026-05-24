@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { X, Plus, Sparkles, BookOpen, Weight, DollarSign, Briefcase, Heart, Cpu, ShieldAlert, BadgeCheck } from "lucide-react";
+import { X, Plus, Sparkles, BookOpen, Weight, DollarSign, Briefcase, Heart, Cpu, ShieldAlert, BadgeCheck, Lock } from "lucide-react";
 import { TaskCategory, TaskDifficulty } from "../types";
 import { calculateBlueprintIntegrity } from "../lib/integrity";
 
@@ -18,6 +18,25 @@ export default function CreateTaskModal({ isOpen, onClose, onCreate }: CreateTas
   const [workstationUrl, setWorkstationUrl] = useState("");
 
   const integrity = calculateBlueprintIntegrity(title, description);
+
+  const isDiffDisabled = (diffVal: TaskDifficulty) => {
+    if (diffVal === "epic") return integrity.score < 70;
+    if (diffVal === "hard") return integrity.score < 40;
+    return false;
+  };
+
+  // Coerce selected difficulty when integrity score falls below required threshold
+  useEffect(() => {
+    if (difficulty === "epic" && integrity.score < 70) {
+      if (integrity.score >= 40) {
+        setDifficulty("hard");
+      } else {
+        setDifficulty("medium");
+      }
+    } else if (difficulty === "hard" && integrity.score < 40) {
+      setDifficulty("medium");
+    }
+  }, [integrity.score, difficulty]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,7 +135,7 @@ export default function CreateTaskModal({ isOpen, onClose, onCreate }: CreateTas
               {/* Category selector */}
               <div className="space-y-1.5">
                 <label className="block text-[10px] font-mono text-neutral-500 uppercase tracking-wider">CLASSIFICATION CATEGORY</label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {categories.map((cat) => {
                     const IconComp = cat.icon;
                     return (
@@ -142,28 +161,47 @@ export default function CreateTaskModal({ isOpen, onClose, onCreate }: CreateTas
               <div className="space-y-1.5">
                 <label className="block text-[10px] font-mono text-neutral-500 uppercase tracking-wider">GRAVITY DIFFICULTY (REWARD INDEX)</label>
                 <div className="grid grid-cols-4 gap-2">
-                  {difficulties.map((diff) => (
-                    <button
-                      key={diff.value}
-                      type="button"
-                      onClick={() => setDifficulty(diff.value)}
-                      className={`p-2.5 rounded-md border text-center flex flex-col items-center justify-center transition-all duration-200 ${
-                        difficulty === diff.value
-                          ? diff.value === "easy" 
-                            ? "border-neutral-500 bg-neutral-900 text-white"
-                            : diff.value === "medium"
-                            ? "border-cyan-500 bg-cyan-950/20 text-cyan-400"
-                            : diff.value === "hard"
-                            ? "border-violet-500 bg-violet-950/20 text-violet-400"
-                            : "border-red-500 bg-rose-950/20 text-rose-400 font-bold"
-                          : "border-neutral-900 bg-neutral-950/40 text-neutral-500 hover:text-neutral-400"
-                      }`}
-                    >
-                      <span className="text-[10px] font-mono font-bold tracking-wider">{diff.label}</span>
-                      <span className="text-[9px] font-mono opacity-80 mt-0.5">{diff.exp}</span>
-                    </button>
-                  ))}
+                  {difficulties.map((diff) => {
+                    const disabled = isDiffDisabled(diff.value);
+                    const isSelected = difficulty === diff.value;
+                    return (
+                      <button
+                        key={diff.value}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => !disabled && setDifficulty(diff.value)}
+                        className={`p-2.5 rounded-md border text-center flex flex-col items-center justify-center transition-all duration-200 relative ${
+                          disabled
+                            ? "border-neutral-900 bg-neutral-950/20 text-neutral-600 cursor-not-allowed opacity-40"
+                            : isSelected
+                            ? diff.value === "easy" 
+                              ? "border-neutral-500 bg-neutral-900 text-white font-medium"
+                              : diff.value === "medium"
+                              ? "border-cyan-500 bg-cyan-950/20 text-cyan-400 font-medium"
+                              : diff.value === "hard"
+                              ? "border-violet-500 bg-violet-950/20 text-violet-400 font-medium"
+                              : "border-red-500 bg-rose-950/30 text-rose-450 font-bold"
+                            : "border-neutral-900 bg-neutral-950/40 text-neutral-400 hover:text-neutral-200 hover:border-neutral-800"
+                        }`}
+                      >
+                        <span className="text-[10px] font-mono font-bold tracking-wider flex items-center justify-center gap-1">
+                          {disabled && <Lock size={9} className="text-zinc-600" />}
+                          {diff.label}
+                        </span>
+                        <span className="text-[9px] font-mono opacity-80 mt-0.5">{diff.exp}</span>
+                      </button>
+                    );
+                  })}
                 </div>
+                {/* Dynamic Lock Advisory */}
+                {integrity.score < 70 && (
+                  <p className="text-[9px] font-mono text-amber-500/90 leading-tight mt-1 ml-0.5">
+                    {integrity.score < 40 
+                      ? "⚠️ GRAVITY LOCK: HARD & EPIC gravity requires at least MEDIUM/STRONG detail (Score 40+)."
+                      : "⚠️ GRAVITY LIMIT: EPIC gravity requires at least STRONG detail (Score 70+)."
+                    }
+                  </p>
+                )}
               </div>
 
               {/* Workstation Target URL Configuration */}
