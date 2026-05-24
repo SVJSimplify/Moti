@@ -33,6 +33,10 @@ export default function FocusMonitor({
   const [proofText, setProofText] = useState("");
   const [isSubmittingProof, setIsSubmittingProof] = useState(false);
 
+  // Integrated Chamber Workstation states
+  const [showWorkstation, setShowWorkstation] = useState(!!task.workstationUrl);
+  const [workstationUrl, setWorkstationUrl] = useState(task.workstationUrl || "");
+
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const alertTimerRef = useRef<NodeJS.Timeout | null>(null);
   const nextCheckInSeconds = useRef<number>(0);
@@ -196,88 +200,196 @@ export default function FocusMonitor({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center py-4">
-        {/* Circle Clock Progression */}
-        <div className="lg:col-span-4 flex flex-col items-center justify-center">
-          <div className="relative w-44 h-44 flex items-center justify-center">
-            {/* Ambient Pulse Ring */}
-            <motion.div 
-              animate={{ 
-                scale: isActive ? [1, 1.05, 1] : 1,
-                opacity: isActive ? [0.1, 0.25, 0.1] : 0.1
-              }}
-              transition={{ repeat: Infinity, duration: 3, ease: "easeInOut" }}
-              className="absolute inset-0 rounded-full bg-cyan-500"
-            />
-            {/* Inner Ring Frame */}
-            <div className="absolute inset-2 rounded-full bg-[#0a0b0d] border border-neutral-800 flex flex-col items-center justify-center">
-              <span className="font-mono text-3xl font-light tracking-widest text-[#f3f4f6]">
-                {formatTime(secondsElapsed)}
-              </span>
-              <span className="font-mono text-[9px] text-cyan-500/80 tracking-widest uppercase mt-1">
-                {isActive ? "MONITORING ACTION" : "SESSION PAUSED"}
-              </span>
-            </div>
-            
-            {/* Orbiting Radar Dot */}
-            {isActive && (
-              <motion.div
-                animate={{ rotate: 360 }}
-                transition={{ repeat: Infinity, duration: 6, ease: "linear" }}
-                className="absolute inset-0 pointer-events-none"
-              >
-                <div className="absolute -top-1 left-[calc(50%-4px)] w-2 h-2 rounded-full bg-cyan-400 glow-cyan" />
-              </motion.div>
-            )}
+      {/* Dynamic Chamber splits or single grid container */}
+      <div className="flex flex-col gap-4">
+        {/* Workstation Toggle controller in FocusMonitor header bar */}
+        <div className="flex items-center justify-between bg-neutral-900/40 p-3 rounded-lg border border-neutral-900 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+            <span className="font-mono text-neutral-300">INTEGRATED CHAMBER CO-WORKSPACE PORTAL</span>
           </div>
+          <button
+            onClick={() => setShowWorkstation(!showWorkstation)}
+            className="px-2.5 py-1 rounded bg-[#111317] border border-neutral-800 text-[10px] font-mono hover:text-cyan-400 text-neutral-400 uppercase tracking-widest transition-all cursor-pointer"
+          >
+            {showWorkstation ? "Hide Split Workspace" : "Show Split Workspace (TryHackMe/fCC)"}
+          </button>
         </div>
 
-        {/* Action controls & prompt verification */}
-        <div className="lg:col-span-8 space-y-4">
-          <div className="text-sm leading-relaxed text-neutral-400">
-            Keep this window visible. The platform checks your activity dynamically.
-            At random periods, a presence check will sound. You must acknowledge it immediately to preserve your chain multiplier.
-          </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch py-2">
+          {/* LEFT COLUMN: Chamber Workstation Frame Embed */}
+          {showWorkstation && (
+            <div className="lg:col-span-7 flex flex-col border border-neutral-800 rounded-lg bg-[#07080a] overflow-hidden min-h-[460px] h-full shadow-lg">
+              {/* Virtual Browser address bar */}
+              <div className="bg-[#111317] border-b border-neutral-800 p-2.5 flex flex-col gap-2">
+                <div className="flex items-center justify-between text-[10px] font-mono text-neutral-400">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-rose-500/80" />
+                    <span className="w-2 h-2 rounded-full bg-amber-500/80" />
+                    <span className="w-2 h-2 rounded-full bg-emerald-500/80" />
+                    <span className="ml-1 text-[#f3f4f6] font-bold">CHAMBER WORKSPACE INTERPRETER</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <a
+                      href={workstationUrl || "#"}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2 py-0.5 rounded bg-cyan-950/40 hover:bg-cyan-900/30 border border-cyan-500/25 text-cyan-400 hover:text-cyan-300 uppercase tracking-widest text-[9px] transition-colors flex items-center gap-1"
+                    >
+                      <span>Launch Companion Tab ↗</span>
+                    </a>
+                  </div>
+                </div>
 
-          <div className="bg-[#111318]/50 border border-neutral-900 rounded-lg p-3 text-xs text-neutral-500 flex items-center gap-2.5">
-            <ShieldAlert size={14} className="text-neutral-400 flex-none" />
-            <span>Unacknowledged presence checks will immediately suspend your focus, freeze timer, and decay rank score.</span>
-          </div>
+                {/* Simulated URL address input */}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={workstationUrl}
+                    onChange={(e) => setWorkstationUrl(e.target.value)}
+                    placeholder="Enter workstation target URL (e.g., https://tryhackme.com)"
+                    className="flex-1 bg-black text-xs text-neutral-300 rounded px-2.5 py-1 border border-neutral-800 focus:border-cyan-500/50 focus:outline-none font-sans"
+                  />
+                </div>
 
-          <div className="flex flex-wrap gap-3 pt-2">
-            <button
-              id="pause_session_btn"
-              onClick={() => {
-                setIsActive(!isActive);
-                onPauseToggle();
-              }}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-md font-mono text-xs border tracking-wider transition-all duration-300 ${
-                isActive 
-                  ? "border-neutral-800 hover:border-neutral-700 bg-neutral-900 hover:bg-neutral-800 text-neutral-300"
-                  : "border-cyan-500/30 hover:border-cyan-500 bg-cyan-950/20 hover:bg-cyan-900/30 text-cyan-400"
-              }`}
-            >
-              {isActive ? <Pause size={14} /> : <Play size={14} />}
-              {isActive ? "SUSPEND SYSTEM" : "RESUME SYSTEM"}
-            </button>
+                {/* Chamber Presets Quick Trigger Badges */}
+                <div className="flex flex-wrap gap-1 items-center">
+                  <span className="text-[9px] text-neutral-500 font-mono mr-1 uppercase font-semibold">Presets:</span>
+                  {[
+                    { name: "TryHackMe", url: "https://tryhackme.com" },
+                    { name: "LeetCode", url: "https://leetcode.com" },
+                    { name: "GitHub", url: "https://github.com" },
+                    { name: "Duolingo", url: "https://duolingo.com" },
+                    { name: "freeCodeCamp", url: "https://www.freecodecamp.org" }
+                  ].map((pres) => (
+                    <button
+                      key={pres.name}
+                      onClick={() => setWorkstationUrl(pres.url)}
+                      className={`text-[9px] font-mono px-2 py-0.5 rounded border transition-colors cursor-pointer ${
+                        workstationUrl.startsWith(pres.url)
+                          ? "border-cyan-500/40 bg-cyan-950/20 text-cyan-400"
+                          : "border-neutral-900 bg-neutral-950/40 text-neutral-550 hover:text-neutral-400"
+                      }`}
+                    >
+                      {pres.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-            <button
-              id="cancel_session_btn"
-              onClick={() => onStopSession(roundedMinutes, checksCount.passed, checksCount.required)}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-md font-mono text-xs border border-neutral-800 hover:border-red-950 bg-neutral-950 hover:bg-red-950/20 text-neutral-400 hover:text-red-400 transition-all duration-300"
-            >
-              <Square size={14} />
-              FORCE QUIT
-            </button>
+              {/* Informative frame security warning banner */}
+              <div className="bg-amber-950/10 border-b border-amber-900/20 px-3 py-2 text-[9px] leading-snug font-mono text-amber-500/90 flex gap-2">
+                <span className="flex-none text-rose-500 font-bold">⚠️ PORTAL NOTICE:</span>
+                <span>
+                  Many learning sites (e.g., TryHackMe) reject direct execution in frame mode because of browser domain security (SAMEORIGIN headers). If the portal below appears raw/blank, click "Launch Companion Tab" button to execute synchronously in an adjacent window. Your accountability check remains fully active!
+                </span>
+              </div>
 
-            <button
-              id="verify_completion_trigger"
-              onClick={handleCompleteClick}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-md font-mono text-xs font-medium bg-emerald-500 text-black hover:bg-emerald-400 selection:bg-emerald-600 transition-all duration-300"
-            >
-              <CheckCircle2 size={14} />
-              SUBMIT EVIDENCE FOR VERIFICATION
-            </button>
+              {/* iframe Container */}
+              <div className="flex-1 relative bg-black min-h-[350px]">
+                {workstationUrl ? (
+                  <iframe
+                    src={workstationUrl}
+                    title="Workstation Portal"
+                    className="absolute inset-0 w-full h-full bg-neutral-950"
+                    sandbox="allow-same-origin allow-scripts allow-popups allow-forms"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-neutral-600 font-mono text-xs">
+                    <span>No workspace URL defined. Select a platform preset above, or input a custom link to launch.</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* RIGHT COLUMN: Clock & System verification controls */}
+          <div className={`${showWorkstation ? "lg:col-span-5" : "lg:col-span-12"} flex flex-col justify-center space-y-6 bg-[#090b0d] border border-neutral-900/80 rounded-lg p-5`}>
+            {/* Clock display */}
+            <div className="flex flex-col items-center justify-center py-2">
+              <div className="relative w-40 h-40 flex items-center justify-center">
+                {/* Ambient Pulse Ring */}
+                <motion.div 
+                  animate={{ 
+                    scale: isActive ? [1, 1.05, 1] : 1,
+                    opacity: isActive ? [0.1, 0.22, 0.1] : 0.08
+                  }}
+                  transition={{ repeat: Infinity, duration: 3, ease: "easeInOut" }}
+                  className="absolute inset-0 rounded-full bg-cyan-500"
+                />
+                {/* Inner Ring Frame */}
+                <div className="absolute inset-2 rounded-full bg-[#0a0b0d] border border-neutral-800 flex flex-col items-center justify-center z-10">
+                  <span className="font-mono text-3xl font-light tracking-widest text-[#f3f4f6]">
+                    {formatTime(secondsElapsed)}
+                  </span>
+                  <span className="font-mono text-[8px] text-cyan-500/80 tracking-widest uppercase mt-1">
+                    {isActive ? "ACTIVE MONITOR" : "PAUSED STATUS"}
+                  </span>
+                </div>
+                
+                {/* Orbiting Radar Dot */}
+                {isActive && (
+                  <motion.div
+                    animate={{ rotate: 360 }}
+                    transition={{ repeat: Infinity, duration: 6, ease: "linear" }}
+                    className="absolute inset-0 pointer-events-none z-20"
+                  >
+                    <div className="absolute -top-1 left-[calc(50%-4px)] w-2.5 h-2.5 rounded-full bg-cyan-400 glow-cyan" />
+                  </motion.div>
+                )}
+              </div>
+            </div>
+
+            {/* Verification prompt and buttons */}
+            <div className="space-y-4">
+              <div className="text-[11px] leading-relaxed text-neutral-400 font-sans border-t border-neutral-900 pt-3">
+                Presence scanning is active. At random intervals, a physical calibration event will trigger. You must acknowledge the visual override alert within 15 seconds.
+              </div>
+
+              <div className="bg-[#111318]/40 border border-neutral-950 rounded p-2.5 text-[9px] text-neutral-500 flex items-start gap-2 leading-relaxed">
+                <ShieldAlert size={12} className="text-neutral-500 flex-none mt-0.5" />
+                <span>Ignoring a presence checklist terminates the session instantly, penalizing EXP and rank ladder score multipliers.</span>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    id="pause_session_btn"
+                    onClick={() => {
+                      setIsActive(!isActive);
+                      onPauseToggle();
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2.5 rounded font-mono text-[10px] border tracking-wider transition-all duration-200 cursor-pointer ${
+                      isActive 
+                        ? "border-neutral-800 hover:border-neutral-700 bg-neutral-900 hover:bg-neutral-850 text-neutral-400"
+                        : "border-cyan-500/30 hover:border-cyan-500 bg-cyan-950/20 hover:bg-cyan-900/25 text-cyan-400"
+                    }`}
+                  >
+                    {isActive ? <Pause size={12} /> : <Play size={12} />}
+                    {isActive ? "PAUSE ACTION" : "RESUME ACTION"}
+                  </button>
+
+                  <button
+                    id="cancel_session_btn"
+                    onClick={() => onStopSession(roundedMinutes, checksCount.passed, checksCount.required)}
+                    className="flex items-center justify-center gap-1.5 py-2.5 rounded font-mono text-[10px] border border-neutral-800 hover:border-red-950 bg-neutral-900/40 hover:bg-red-950/25 text-neutral-500 hover:text-red-400 tracking-wide transition-all duration-200 cursor-pointer"
+                  >
+                    <Square size={12} />
+                    FORCE QUIT
+                  </button>
+                </div>
+
+                <button
+                  id="verify_completion_trigger"
+                  onClick={handleCompleteClick}
+                  className="w-full flex items-center justify-center gap-2 py-3 mt-1 rounded bg-emerald-500 text-black font-mono text-[10px] font-bold uppercase tracking-wider hover:bg-emerald-400 selection:bg-emerald-600 transition-all shadow shadow-emerald-950/30 cursor-pointer"
+                >
+                  <CheckCircle2 size={13} />
+                  SUBMIT SECURE EVIDENCE REPORT
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

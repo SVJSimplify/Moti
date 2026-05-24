@@ -11,9 +11,12 @@ import {
   Tag, 
   Sliders,
   AlertTriangle,
-  Scale
+  Scale,
+  ShieldAlert,
+  BadgeCheck
 } from "lucide-react";
 import { Task, TaskDifficulty, TaskCategory } from "../types";
+import { calculateBlueprintIntegrity } from "../lib/integrity";
 
 interface TaskCardProps {
   key?: string;
@@ -77,6 +80,8 @@ function DisputeWidget({ taskId, onDispute }: { taskId: string; onDispute: (task
 }
 
 export default function TaskCard({ task, onStartFocus, onDelete, onRestart, onDispute }: TaskCardProps) {
+  const integrity = calculateBlueprintIntegrity(task.title, task.description || "");
+
   // Color configuration helpers based on difficulty
   const getDifficultyStyles = (difficulty: TaskDifficulty) => {
     switch (difficulty) {
@@ -160,6 +165,19 @@ export default function TaskCard({ task, onStartFocus, onDelete, onRestart, onDi
               </span>
               <span className="text-neutral-600">//</span>
               <span className="text-neutral-500">{difficultyExp[task.difficulty]} EXP</span>
+              <span className="text-neutral-600">//</span>
+              <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9px] font-bold tracking-tight ${
+                integrity.level === "WEAK" 
+                  ? "border-rose-900/40 bg-rose-950/20 text-rose-400" 
+                  : integrity.level === "MEDIUM"
+                  ? "border-amber-900/30 bg-amber-950/10 text-amber-500"
+                  : integrity.level === "STRONG"
+                  ? "border-cyan-900/30 bg-cyan-950/10 text-cyan-400"
+                  : "border-emerald-900/30 bg-emerald-950/10 text-emerald-400"
+              }`} title={integrity.feedback}>
+                {integrity.level === "WEAK" ? <ShieldAlert size={10} /> : <BadgeCheck size={10} />}
+                {integrity.level} ({integrity.score}%)
+              </span>
             </div>
           </div>
 

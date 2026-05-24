@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { motion } from "motion/react";
 import { 
   TrendingUp, 
@@ -9,23 +9,29 @@ import {
   Clock, 
   Zap, 
   AlertTriangle,
-  Play
+  Play,
+  Trophy,
+  Users
 } from "lucide-react";
-import { UserStats, HistoryEvent, Rank } from "../types";
+import { UserStats, HistoryEvent, Rank, LeaderboardPlayer } from "../types";
 
 interface StatsDashboardProps {
   stats: UserStats;
   history: HistoryEvent[];
   onTriggerDecayCheck: () => void;
   onSimulateInactivity: () => void;
+  leaderboard: LeaderboardPlayer[];
 }
 
 export default function StatsDashboard({ 
   stats, 
   history, 
   onTriggerDecayCheck, 
-  onSimulateInactivity 
+  onSimulateInactivity,
+  leaderboard
 }: StatsDashboardProps) {
+
+  const [rightPanelTab, setRightPanelTab] = useState<"leaderboard" | "ledger">("leaderboard");
 
   // Map Rank to display styling
   const rankMetadata = (rank: Rank) => {
@@ -213,43 +219,134 @@ export default function StatsDashboard({
           </div>
         </div>
 
-        {/* Ledger checklist logs history */}
-        <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-xl p-6 flex-1 flex flex-col min-h-[240px]">
-          <h3 className="text-xs uppercase tracking-widest font-display text-zinc-500 mb-4 flex items-center gap-1.5">
-            <History size={13} className="text-zinc-400" />
-            Activity Ledger
-          </h3>
-
-          <div className="flex-1 overflow-y-auto space-y-3 max-h-[280px] pr-1.5 style-scrollbar">
-            {history.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center p-3 text-zinc-600 font-mono text-xs">
-                No ledger logs recorded. Start focus on outstanding task objectives.
-              </div>
-            ) : (
-              history.map((event) => (
-                <div 
-                  key={event.id}
-                  className="text-[11px] border-b border-zinc-900/80 pb-2.5 flex items-start justify-between gap-3.5"
-                >
-                  <div className="space-y-1">
-                    <p className="text-zinc-300 font-medium leading-normal">{event.title}</p>
-                    <p className="text-zinc-600 text-[9px] font-mono">{new Date(event.timestamp).toLocaleTimeString()}</p>
-                  </div>
-                  
-                  <div className="text-right flex-none">
-                    {event.expGained ? (
-                      <span className="text-emerald-400 font-mono block">+{event.expGained} EXP</span>
-                    ) : null}
-                    {event.rankPointsDelta > 0 ? (
-                      <span className="text-cyan-400 font-mono text-[9px] block">+{event.rankPointsDelta} RP</span>
-                    ) : event.rankPointsDelta < 0 ? (
-                      <span className="text-rose-500 font-mono text-[9px] block">{event.rankPointsDelta} RP</span>
-                    ) : null}
-                  </div>
-                </div>
-              ))
-            )}
+        {/* Ledger checklist logs history & Leaderboard Ladder tabs */}
+        <div className="bg-[#0a0a0a] border border-[#1a1a1a] rounded-xl p-5 flex-1 flex flex-col min-h-[340px]">
+          {/* Section Headers Toggles */}
+          <div className="flex items-center border-b border-zinc-900 pb-3 mb-4 gap-2">
+            <button
+              onClick={() => setRightPanelTab("leaderboard")}
+              className={`flex-1 flex items-center justify-center gap-2 py-2 px-1 text-[10px] font-mono tracking-wider transition-all border ${
+                rightPanelTab === "leaderboard"
+                  ? "bg-zinc-900 border-zinc-800 text-cyan-400 font-bold"
+                  : "bg-transparent border-transparent text-zinc-500 hover:text-zinc-300"
+              }`}
+            >
+              <Trophy size={12} />
+              COGNITIVE LADDER
+            </button>
+            <button
+              onClick={() => setRightPanelTab("ledger")}
+              className={`flex-1 flex items-center justify-center gap-2 py-2 px-1 text-[10px] font-mono tracking-wider transition-all border ${
+                rightPanelTab === "ledger"
+                  ? "bg-zinc-900 border-zinc-800 text-cyan-400 font-bold"
+                  : "bg-transparent border-transparent text-zinc-500 hover:text-zinc-300"
+              }`}
+            >
+              <History size={12} />
+              ACTIVITY LEDGER
+            </button>
           </div>
+
+          {rightPanelTab === "leaderboard" ? (
+            <div className="flex-1 overflow-y-auto space-y-2.5 max-h-[310px] pr-1.5 style-scrollbar">
+              {leaderboard.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center p-3 text-zinc-650 font-mono text-xs">
+                  Leaderboard systems offline. Create an operator index profile.
+                </div>
+              ) : (
+                leaderboard.map((player, index) => {
+                  const isUser = player.isCurrentUser;
+                  const rankColors = (r: Rank) => {
+                    switch (r) {
+                      case Rank.APEX: return "text-rose-400";
+                      case Rank.CARBON: return "text-fuchsia-400";
+                      case Rank.TITANIUM: return "text-indigo-400";
+                      case Rank.CHROMIUM: return "text-cyan-400";
+                      case Rank.BRONZE: return "text-amber-500";
+                      default: return "text-neutral-500";
+                    }
+                  };
+                  return (
+                    <div 
+                      key={player.name}
+                      className={`p-3 rounded border text-[11px] flex items-center justify-between gap-3 transition-all ${
+                        isUser 
+                          ? "bg-cyan-950/20 border-cyan-500/40 shadow-[0_0_8px_rgba(6,182,212,0.15)]"
+                          : "bg-zinc-950/60 border-zinc-900/60 hover:border-zinc-800"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className={`w-5 h-5 rounded flex items-center justify-center font-mono font-bold text-[9px] ${
+                          index === 0 ? "bg-amber-500 text-black font-extrabold" :
+                          index === 1 ? "bg-slate-300 text-black font-extrabold" :
+                          index === 2 ? "bg-amber-700/80 text-white font-extrabold" :
+                          "bg-zinc-900 border border-zinc-800 text-zinc-500"
+                        }`}>
+                          {index + 1}
+                        </span>
+                        
+                        <div className="space-y-0.5">
+                          <p className={`font-mono font-semibold flex items-center gap-1 leading-none ${isUser ? "text-cyan-400" : "text-zinc-200"}`}>
+                            {player.name}
+                            {isUser && <span className="bg-cyan-500 text-black text-[7.5px] font-bold px-1 rounded uppercase tracking-[0.05em]">YOU</span>}
+                          </p>
+                          <div className="flex items-center gap-1 text-[8.5px] text-zinc-500 leading-none">
+                            <span className={`uppercase font-semibold ${rankColors(player.rank)}`}>{player.rank}</span>
+                            <span>•</span>
+                            <span className="text-orange-500/90 font-mono">Streak: {player.streak}d</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right flex-none space-y-1">
+                        <div className="font-mono text-white text-xs font-bold leading-none">{player.rankPoints} PTS</div>
+                        <span className={`inline-block text-[8px] font-mono leading-none px-1 py-0.5 rounded border uppercase tracking-wider ${
+                          player.status === "ACTIVE Focus" 
+                            ? "bg-cyan-950/45 border-cyan-500/25 text-cyan-400 animate-pulse"
+                            : player.status === "ONLINE"
+                            ? "bg-emerald-950/30 border-emerald-900/30 text-emerald-400"
+                            : "bg-neutral-900/40 border-neutral-800 text-neutral-500"
+                        }`}>
+                          {player.status}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 overflow-y-auto space-y-2.5 max-h-[310px] pr-1.5 style-scrollbar">
+              {history.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center p-3 text-zinc-600 font-mono text-xs">
+                  No ledger logs recorded. Start focus on outstanding task objectives.
+                </div>
+              ) : (
+                history.map((event) => (
+                  <div 
+                    key={event.id}
+                    className="text-[11px] border-b border-zinc-900/80 pb-2.5 flex items-start justify-between gap-3.5"
+                  >
+                    <div className="space-y-1">
+                      <p className="text-zinc-300 font-medium leading-normal">{event.title}</p>
+                      <p className="text-zinc-650 text-[9px] font-mono">{new Date(event.timestamp).toLocaleTimeString()}</p>
+                    </div>
+                    
+                    <div className="text-right flex-none">
+                      {event.expGained ? (
+                        <span className="text-emerald-400 font-mono block">+{event.expGained} EXP</span>
+                      ) : null}
+                      {event.rankPointsDelta > 0 ? (
+                        <span className="text-cyan-400 font-mono text-[9px] block">+{event.rankPointsDelta} RP</span>
+                      ) : event.rankPointsDelta < 0 ? (
+                        <span className="text-rose-500 font-mono text-[9px] block">{event.rankPointsDelta} RP</span>
+                      ) : null}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

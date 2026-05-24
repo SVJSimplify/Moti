@@ -36,6 +36,10 @@ import CreateTaskModal from "./components/CreateTaskModal";
 import FocusMonitor from "./components/FocusMonitor";
 import SignupGate from "./components/SignupGate";
 import SpotifyPlayer from "./components/SpotifyPlayer";
+import { calculateBlueprintIntegrity, checkOfflineProofValidation } from "./lib/integrity";
+import { getLeaderboardData, simulateCompetitorUpdates } from "./lib/leaderboard";
+import { ensureDailyTasks, updateDailyTaskProgress, generateDailyTasks } from "./lib/daily";
+import { LeaderboardPlayer, DailyTask } from "./types";
 
 // Precise defaults for premium appearance on first boot
 const DEFAULT_TASKS: Task[] = [
@@ -97,6 +101,60 @@ export default function App() {
   const [stats, setStats] = useState<UserStats>(DEFAULT_STATS);
   const [history, setHistory] = useState<HistoryEvent[]>([]);
   const [session, setSession] = useState<UserSession | null>(null);
+
+  // Realtime offline/online checker
+  const [isOnline, setIsOnline] = useState(() => typeof navigator !== "undefined" ? navigator.onLine : true);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setSystemMessage({ text: "Velocity system back ONLINE. Archiving pending updates...", type: "success" });
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setSystemMessage({ text: "Velocity running in OFFLINE mode. Telemetry changes cached locally.", type: "warning" });
+    };
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  const [leaderboard, setLeaderboard] = useState<LeaderboardPlayer[]>([]);
+
+  // Refresh leaderboard when points/session/status changes
+  useEffect(() => {
+    if (session) {
+      const liveData = getLeaderboardData(
+        session.name,
+        stats.rankPoints,
+        stats.rank,
+        stats.dailyStreak,
+        isOnline
+      );
+      setLeaderboard(liveData);
+    }
+  }, [session, stats.rankPoints, stats.rank, stats.dailyStreak, isOnline]);
+
+  // Periodic simulated competitor advancements to keep ladder dynamic
+  useEffect(() => {
+    if (!session) return;
+    const interval = setInterval(() => {
+      simulateCompetitorUpdates(session.name);
+      const liveData = getLeaderboardData(
+        session.name,
+        stats.rankPoints,
+        stats.rank,
+        stats.dailyStreak,
+        isOnline
+      );
+      setLeaderboard(liveData);
+    }, 45000); // 45 seconds interval
+    return () => clearInterval(interval);
+  }, [session, stats.rankPoints, stats.rank, stats.dailyStreak, isOnline]);
   
   const [theme, setTheme] = useState<string>(() => {
     return localStorage.getItem("velocity_app_theme") || "slate";
@@ -172,9 +230,9 @@ export default function App() {
 
       if (savedStats) {
         const parsedStats = JSON.parse(savedStats);
-        setStats(parsedStats);
+        setStats(ensureDailyTasks(parsedStats));
       } else {
-        setStats(DEFAULT_STATS);
+        setStats(ensureDailyTasks(DEFAULT_STATS));
       }
 
       if (savedHistory) setHistory(JSON.parse(savedHistory));
@@ -318,8 +376,10 @@ export default function App() {
     title: string, 
     description: string, 
     category: TaskCategory, 
-    difficulty: TaskDifficulty
+    difficulty: TaskDifficulty,
+    workstationUrl?: string
   ) => {
+    const integrity = calculateBlueprintIntegrity(title, description);
     const newTask: Task = {
       id: `task-${Date.now()}`,
       title,
@@ -327,13 +387,15 @@ export default function App() {
       category,
       difficulty,
       dateCreated: new Date().toISOString(),
-      status: "unstarted"
+      status: "unstarted",
+      qualityScore: integrity.score,
+      workstationUrl
     };
 
     setTasks((prev) => [newTask, ...prev]);
     setSystemMessage({
-      text: `Constructed task blueprint of severity index [${difficulty.toUpperCase()}].`,
-      type: "success"
+      text: `Constructed task blueprint [Integrity: ${integrity.level} ${integrity.score}/100]. Reward calibration index: ${integrity.multiplier}x.`,
+      type: integrity.level === "WEAK" ? "warning" : "success"
     });
   };
 
@@ -359,6 +421,66 @@ export default function App() {
   };
 
   // Focus engine actions
+  const incrementDailyTaskProgress = (type: DailyTask["type"], value: number) => {
+    setStats((prev) => {
+      const cleanStats = ensureDailyTasks(prev);
+      if (!cleanStats.dailyTasks) return cleanStats;
+
+      const { updatedTasks, rewards } = updateDailyTaskProgress(cleanStats.dailyTasks, type, value);
+      
+      let newExp = cleanStats.exp + rewards.exp;
+      let newLevel = cleanStats.level;
+      let targetExpNeeded = cleanStats.expNeeded;
+      while (newExp >= targetExpNeeded) {
+        newExp -= targetExpNeeded;
+        newLevel += 1;
+        targetExpNeeded = newLevel * 1000;
+      }
+
+      const newRp = cleanStats.rankPoints + rewards.rp;
+      const newRank = evaluateRankForPoints(newRp);
+
+      if (type === "focus_minutes") {
+        cleanStats.totalFocusMinutes += value;
+      }
+
+      if (rewards.completedTitles.length > 0) {
+        const timestamp = new Date().toISOString();
+        const divider = rewards.completedTitles.length;
+        
+        setTimeout(() => {
+          setSystemMessage({
+            text: `Daily Calibration Unlocked: ${rewards.completedTitles.join(", ")}! Gained +${rewards.exp} EXP & +${rewards.rp} RP.`,
+            type: "success"
+          });
+
+          setHistory((prevH) => {
+            const addedHistory = rewards.completedTitles.map((title, idx) => ({
+              id: `daily-unlocked-${Date.now()}-${idx}-${Math.random()}`,
+              timestamp,
+              type: "focus_session" as const,
+              title: `DAILY CHALLENGE COMPLETE: ${title}`,
+              description: `Completed daily calibration checklist objective: "${title}".`,
+              expGained: Math.round(rewards.exp / divider),
+              rankPointsDelta: Math.round(rewards.rp / divider)
+            }));
+            return [...addedHistory, ...prevH];
+          });
+        }, 50);
+      }
+
+      return {
+        ...cleanStats,
+        dailyTasks: updatedTasks,
+        exp: newExp,
+        level: newLevel,
+        expNeeded: targetExpNeeded,
+        rankPoints: newRp,
+        rank: newRank
+      };
+    });
+  };
+
   const handleStartFocus = (taskId: string) => {
     setActiveTaskId(taskId);
     setTasks((prev) =>
@@ -400,10 +522,7 @@ export default function App() {
     );
 
     setActiveTaskId(null);
-    setStats((prev) => ({
-      ...prev,
-      totalFocusMinutes: prev.totalFocusMinutes + durationMinutes
-    }));
+    incrementDailyTaskProgress("focus_minutes", durationMinutes);
 
     setSystemMessage({
       text: "Focus session manually self-closed. Blueprint return target to READY state.",
@@ -464,204 +583,179 @@ export default function App() {
     const activeTask = tasks.find((t) => t.id === activeTaskId);
     if (!activeTask) return;
 
-    try {
-      // Call standard Node back-end for genuine verifying evaluation
-      const res = await fetch("/api/verify-task", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          taskTitle: activeTask.title,
-          taskDescription: activeTask.description,
-          proofDescription: proof
-        })
-      });
+    let auditResult = {
+      verified: true,
+      rating: 68,
+      expMultiplier: 1.0,
+      feedback: "Local heuristic verification engine processed evidence. Compliance rating established.",
+      detectedAIGeneratorActive: false,
+      aiDetectionScore: 0,
+      aiReasoning: ""
+    };
 
-      const responsePayload = await res.json();
+    let evaluatedOffline = false;
 
-      let auditResult = {
-        verified: true,
-        rating: 68,
-        expMultiplier: 1.0,
-        feedback: "Local heuristic verification engine processed evidence. Compliance rating established.",
-        detectedAIGeneratorActive: false,
-        aiDetectionScore: 0,
-        aiReasoning: ""
-      };
+    if (isOnline) {
+      try {
+        // Call standard Node back-end for genuine verifying evaluation
+        const res = await fetch("/api/verify-task", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            taskTitle: activeTask.title,
+            taskDescription: activeTask.description,
+            proofDescription: proof
+          })
+        });
 
-      if (res.ok) {
-        auditResult = {
-          verified: responsePayload.verified,
-          rating: responsePayload.rating,
-          expMultiplier: responsePayload.expMultiplier,
-          feedback: responsePayload.feedback,
-          detectedAIGeneratorActive: responsePayload.detectedAIGeneratorActive || false,
-          aiDetectionScore: responsePayload.aiDetectionScore || 0,
-          aiReasoning: responsePayload.aiReasoning || ""
-        };
-        if (responsePayload.bypass) {
-          setIsBypassMode(true);
-        }
-      } else {
-        // If API key is not defined, use the local backup analyzer with calculated detail levels
-        setIsBypassMode(true);
-        const textLength = proof.trim().length;
-        if (textLength < 25) {
+        if (res.ok) {
+          const responsePayload = await res.json();
           auditResult = {
-            verified: false,
-            rating: 20,
-            expMultiplier: 0.0,
-            feedback: "Evidence report lacks adequate specificity or documentation. Baseline minimum rejected.",
-            detectedAIGeneratorActive: false,
-            aiDetectionScore: 0,
-            aiReasoning: ""
+            verified: responsePayload.verified,
+            rating: responsePayload.rating,
+            expMultiplier: responsePayload.expMultiplier,
+            feedback: responsePayload.feedback,
+            detectedAIGeneratorActive: responsePayload.detectedAIGeneratorActive || false,
+            aiDetectionScore: responsePayload.aiDetectionScore || 0,
+            aiReasoning: responsePayload.aiReasoning || ""
           };
-        } else if (textLength > 120) {
-          auditResult = {
-            verified: true,
-            rating: 92,
-            expMultiplier: 1.35,
-            feedback: "Sincere high-caliber report submitted. Active focus criteria confirmed.",
-            detectedAIGeneratorActive: false,
-            aiDetectionScore: 0,
-            aiReasoning: ""
-          };
+          if (responsePayload.bypass) {
+            setIsBypassMode(true);
+          }
         } else {
-          auditResult = {
-            verified: true,
-            rating: 74,
-            expMultiplier: 1.0,
-            feedback: "Solid evidence report submitted. General requirements satisfied.",
-            detectedAIGeneratorActive: false,
-            aiDetectionScore: 0,
-            aiReasoning: ""
-          };
+          // If API key is not defined on server or errors occur, use the client offline backup analyzer
+          evaluatedOffline = true;
+          auditResult = checkOfflineProofValidation(proof);
         }
+      } catch (error) {
+        console.warn("Fetch failed, evaluating offline locally instead.", error);
+        evaluatedOffline = true;
+        auditResult = checkOfflineProofValidation(proof);
       }
+    } else {
+      evaluatedOffline = true;
+      auditResult = checkOfflineProofValidation(proof);
+    }
 
-      const diffRewardsExp = { easy: 120, medium: 300, hard: 650, epic: 1200 };
-      const diffRewardsRp = { easy: 10, medium: 25, hard: 55, epic: 120 };
+    const diffRewardsExp = { easy: 120, medium: 300, hard: 650, epic: 1200 };
+    const diffRewardsRp = { easy: 10, medium: 25, hard: 55, epic: 120 };
 
-      const baseExp = diffRewardsExp[activeTask.difficulty];
-      const baseRp = diffRewardsRp[activeTask.difficulty];
+    const baseExp = diffRewardsExp[activeTask.difficulty];
+    const baseRp = diffRewardsRp[activeTask.difficulty];
 
-      const gainedExp = Math.round(baseExp * auditResult.expMultiplier);
-      // Fail yields loss of Rank Points
-      const gainedRp = auditResult.verified ? Math.round(baseRp * auditResult.expMultiplier) : -10;
+    // Calculate initial goal blueprint integrity score and multiplier to prevent XP farming
+    const taskIntegrity = calculateBlueprintIntegrity(activeTask.title, activeTask.description || "");
+    const compositeMultiplier = auditResult.expMultiplier * taskIntegrity.multiplier;
 
-      // Handle Stat calculations
-      let currentExp = stats.exp + gainedExp;
-      let userLevel = stats.level;
-      let targetExpNeeded = stats.expNeeded;
+    const gainedExp = Math.round(baseExp * compositeMultiplier);
+    // Fail yields loss of Rank Points
+    const gainedRp = auditResult.verified ? Math.round(baseRp * compositeMultiplier) : -10;
 
-      // Level progress loop
-      while (currentExp >= targetExpNeeded) {
-        currentExp -= targetExpNeeded;
-        userLevel += 1;
-        targetExpNeeded = userLevel * 1000;
-      }
+    // Handle Stat calculations
+    let currentExp = stats.exp + gainedExp;
+    let userLevel = stats.level;
+    let targetExpNeeded = stats.expNeeded;
 
-      const newRpScore = Math.max(0, stats.rankPoints + gainedRp);
-      const outputRank = evaluateRankForPoints(newRpScore);
-      const isPromoted = outputRank !== stats.rank;
+    // Level progress loop
+    while (currentExp >= targetExpNeeded) {
+      currentExp -= targetExpNeeded;
+      userLevel += 1;
+      targetExpNeeded = userLevel * 1000;
+    }
 
-      // Setup clean today active strings
-      const todayStr = new Date().toISOString().split("T")[0];
-      const isNewStreakDay = stats.lastActiveDate !== todayStr;
-      const updatedStreak = isNewStreakDay ? stats.dailyStreak + 1 : stats.dailyStreak;
+    const newRpScore = Math.max(0, stats.rankPoints + gainedRp);
+    const outputRank = evaluateRankForPoints(newRpScore);
+    const isPromoted = outputRank !== stats.rank;
 
-      const finalizedStats: UserStats = {
-        ...stats,
-        level: userLevel,
-        exp: currentExp,
-        expNeeded: targetExpNeeded,
-        rank: outputRank,
-        rankPoints: newRpScore,
-        dailyStreak: updatedStreak,
-        lastActiveDate: todayStr,
-        totalCompletedTasks: stats.totalCompletedTasks + (auditResult.verified ? 1 : 0)
-      };
+    // Setup clean today active strings
+    const todayStr = new Date().toISOString().split("T")[0];
+    const isNewStreakDay = stats.lastActiveDate !== todayStr;
+    const updatedStreak = isNewStreakDay ? stats.dailyStreak + 1 : stats.dailyStreak;
 
-      const ledgerMsg: HistoryEvent = {
-        id: `comp-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        type: "task_completed",
-        title: auditResult.verified 
-          ? `TASK COMPLETED: ${activeTask.title.slice(0, 36)}...`
-          : `EVIDENCE REJECTED: ${activeTask.title.slice(0, 36)}...`,
-        description: auditResult.verified 
-          ? `Audit Rating: ${auditResult.rating}/100. Verification code confirmed. ${isPromoted ? `Promoted to ${outputRank}!` : ""}`
-          : `Evidence failed guidelines ${auditResult.detectedAIGeneratorActive ? "due to detected AI humanizer emulation" : ""}. lost rank points.`,
-        expGained: auditResult.verified ? gainedExp : 0,
-        rankPointsDelta: gainedRp
-      };
+    const finalizedStats: UserStats = {
+      ...stats,
+      level: userLevel,
+      exp: currentExp,
+      expNeeded: targetExpNeeded,
+      rank: outputRank,
+      rankPoints: newRpScore,
+      dailyStreak: updatedStreak,
+      lastActiveDate: todayStr,
+      totalCompletedTasks: stats.totalCompletedTasks + (auditResult.verified ? 1 : 0)
+    };
 
-      setStats(finalizedStats);
-      setHistory((prev) => [ledgerMsg, ...prev]);
+    const ledgerMsg: HistoryEvent = {
+      id: `comp-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      type: "task_completed",
+      title: auditResult.verified 
+        ? `TASK COMPLETED: ${activeTask.title.slice(0, 36)}...`
+        : `EVIDENCE REJECTED: ${activeTask.title.slice(0, 36)}...`,
+      description: auditResult.verified 
+        ? `Audit Rating: ${auditResult.rating}/100. Verification code confirmed. ${isPromoted ? `Promoted to ${outputRank}!` : ""}`
+        : `Evidence failed guidelines ${auditResult.detectedAIGeneratorActive ? "due to detected AI humanizer emulation" : ""}. lost rank points.`,
+      expGained: auditResult.verified ? gainedExp : 0,
+      rankPointsDelta: gainedRp
+    };
 
-      // Update individual task status
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === activeTaskId
-            ? {
-                ...t,
-                status: auditResult.verified ? "completed" : "failed",
-                verificationLog: {
-                  proofDescription: proof,
-                  verifiedAt: new Date().toISOString(),
-                  verified: auditResult.verified,
-                  rating: auditResult.rating,
-                  expMultiplier: auditResult.expMultiplier,
-                  feedback: auditResult.feedback,
-                  detectedAIGeneratorActive: auditResult.detectedAIGeneratorActive,
-                  aiDetectionScore: auditResult.aiDetectionScore,
-                  aiReasoning: auditResult.aiReasoning
-                }
+    setStats(finalizedStats);
+    setHistory((prev) => [ledgerMsg, ...prev]);
+
+    // Update Daily Tasks progress checks!
+    if (auditResult.verified) {
+      setTimeout(() => {
+        incrementDailyTaskProgress("complete_count", 1);
+        if (auditResult.rating >= 80) {
+          incrementDailyTaskProgress("high_rating", 1);
+        }
+      }, 100);
+    }
+
+    // Update individual task status
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === activeTaskId
+          ? {
+              ...t,
+              status: auditResult.verified ? "completed" : "failed",
+              verificationLog: {
+                proofDescription: proof,
+                verifiedAt: new Date().toISOString(),
+                verified: auditResult.verified,
+                rating: auditResult.rating,
+                expMultiplier: auditResult.expMultiplier,
+                feedback: auditResult.feedback + (evaluatedOffline ? " [OFFLINE EVAL]" : ""),
+                detectedAIGeneratorActive: auditResult.detectedAIGeneratorActive,
+                aiDetectionScore: auditResult.aiDetectionScore,
+                aiReasoning: auditResult.aiReasoning
               }
-            : t
-        )
-      );
+            }
+          : t
+      )
+    );
 
-      setActiveTaskId(null);
+    setActiveTaskId(null);
 
-      // System message feedback
-      if (auditResult.verified) {
+    // System message feedback
+    if (auditResult.verified) {
+      setSystemMessage({
+        text: `Evidence Approved ${evaluatedOffline ? "(Offline Local Audit)" : "(AI Model Audit)"} [Score: ${auditResult.rating}/100, Integrity: ${taskIntegrity.level}]. Gained ${gainedExp} EXP & ${gainedRp} RP. ${
+          isPromoted ? `Rank Promoted to ${outputRank}` : ""
+        }`,
+        type: taskIntegrity.level === "WEAK" ? "warning" : "success"
+      });
+    } else {
+      if (auditResult.detectedAIGeneratorActive) {
         setSystemMessage({
-          text: `Evidence Approved (Score: ${auditResult.rating}): Gained ${gainedExp} EXP & ${gainedRp} Rank Points. ${
-            isPromoted ? `Rank Promoted to ${outputRank}` : ""
-          }`,
-          type: "success"
+          text: `Critical Abuse Alarm: Artificial generation or humanized text detected (Probability: ${auditResult.aiDetectionScore}%). Accountability penalty applied (-10 RP).`,
+          type: "error"
         });
       } else {
-        if (auditResult.detectedAIGeneratorActive) {
-          setSystemMessage({
-            text: `Critical Abuse Alarm: Artificial generation or humanized text detected (Probability: ${auditResult.aiDetectionScore}%). Accountability penalty applied (-10 RP).`,
-            type: "error"
-          });
-        } else {
-          setSystemMessage({
-            text: `Evidence Rejected (Score: ${auditResult.rating}): Proof was too brief, generic, or failed validation. Subtracted -10 RP.`,
-            type: "error"
-          });
-        }
+        setSystemMessage({
+          text: `Evidence Rejected (Score: ${auditResult.rating}): Proof was too brief, generic, or failed validation. Subtracted -10 RP.`,
+          type: "error"
+        });
       }
-
-    } catch (error) {
-      console.error(error);
-      // Safeguard error fallback to local
-      const fallbackRp = 20;
-      setStats((prev) => {
-        const update = { ...prev, rankPoints: prev.rankPoints + fallbackRp };
-        update.rank = evaluateRankForPoints(update.rankPoints);
-        return update;
-      });
-      setTasks((prev) =>
-        prev.map((t) => (t.id === activeTaskId ? { ...t, status: "completed" } : t))
-      );
-      setActiveTaskId(null);
-      setSystemMessage({
-        text: "External check failed. Fallback default parameters successfully applied. Task marked complete offline.",
-        type: "warning"
-      });
     }
   };
 
@@ -1063,6 +1157,60 @@ export default function App() {
                     </button>
                   </div>
 
+                  {/* Daily Calibration Objectives Bar */}
+                  <div className="bg-[#050505] border border-zinc-900/80 rounded-xl p-5 space-y-4">
+                    <div className="flex items-center justify-between border-b border-zinc-900 pb-2.5 flex-wrap gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
+                        <h3 className="text-xs font-mono font-bold uppercase tracking-widest text-[#f3f4f6]">DAILY CALIBRATION OBJECTIVES</h3>
+                      </div>
+                      <span className="text-[9px] font-mono text-zinc-500 uppercase tracking-widest leading-none">
+                        Refreshes every calendar cycle
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      {(stats.dailyTasks || generateDailyTasks(new Date().toISOString().split("T")[0])).map((dTask) => {
+                        const percent = Math.min(100, Math.floor((dTask.progress / dTask.target) * 100));
+                        return (
+                          <div 
+                            key={dTask.id}
+                            className={`p-3.5 rounded border transition-all ${
+                              dTask.completed 
+                                ? "bg-emerald-950/10 border-emerald-900/30 opacity-70"
+                                : "bg-zinc-950/40 border-zinc-900/60 hover:border-zinc-800"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <h4 className={`text-xs font-semibold uppercase tracking-tight ${dTask.completed ? "text-emerald-400 line-through" : "text-zinc-200"}`}>
+                                {dTask.title}
+                              </h4>
+                              <div className="text-right flex-none">
+                                <span className="text-[10px] font-mono text-cyan-400 block font-semibold">+{dTask.expReward} EXP</span>
+                                <span className="text-[9px] font-mono text-[#a5b4fc] block font-semibold">+{dTask.rpReward} RP</span>
+                              </div>
+                            </div>
+
+                            <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed">{dTask.description}</p>
+
+                            <div className="mt-3.5 space-y-1">
+                              <div className="flex justify-between text-[9px] font-mono text-zinc-400 leading-none">
+                                <span className="uppercase">{dTask.completed ? "OPTIMIZED" : "CALIBRATING"}</span>
+                                <span>{dTask.progress} / {dTask.target} {dTask.type === "focus_minutes" ? "mins" : "unit"} ({percent}%)</span>
+                              </div>
+                              <div className="h-1 w-full bg-zinc-900 rounded-full overflow-hidden">
+                                <div 
+                                  className={`h-full transition-all duration-300 ${dTask.completed ? "bg-emerald-500" : "bg-cyan-500"}`}
+                                  style={{ width: `${percent}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Built-in Spotify & Procedural Focus Sound Deck */}
                   <SpotifyPlayer onRewardXP={handleRewardXP} />
 
@@ -1114,6 +1262,7 @@ export default function App() {
                     history={history}
                     onTriggerDecayCheck={() => triggerInactivityCheck()}
                     onSimulateInactivity={handleSimulateInactivity}
+                    leaderboard={leaderboard}
                   />
 
                   {/* Operator Backup/Sync Core Grid Panel */}

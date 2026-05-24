@@ -1,12 +1,13 @@
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { X, Plus, Sparkles, BookOpen, Weight, DollarSign, Briefcase, Heart, Cpu } from "lucide-react";
+import { X, Plus, Sparkles, BookOpen, Weight, DollarSign, Briefcase, Heart, Cpu, ShieldAlert, BadgeCheck } from "lucide-react";
 import { TaskCategory, TaskDifficulty } from "../types";
+import { calculateBlueprintIntegrity } from "../lib/integrity";
 
 interface CreateTaskModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreate: (title: string, description: string, category: TaskCategory, difficulty: TaskDifficulty) => void;
+  onCreate: (title: string, description: string, category: TaskCategory, difficulty: TaskDifficulty, workstationUrl?: string) => void;
 }
 
 export default function CreateTaskModal({ isOpen, onClose, onCreate }: CreateTaskModalProps) {
@@ -14,17 +15,21 @@ export default function CreateTaskModal({ isOpen, onClose, onCreate }: CreateTas
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState<TaskCategory>("work");
   const [difficulty, setDifficulty] = useState<TaskDifficulty>("medium");
+  const [workstationUrl, setWorkstationUrl] = useState("");
+
+  const integrity = calculateBlueprintIntegrity(title, description);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    onCreate(title, description, category, difficulty);
+    onCreate(title, description, category, difficulty, workstationUrl.trim() || undefined);
     
     // reset form
     setTitle("");
     setDescription("");
     setCategory("work");
     setDifficulty("medium");
+    setWorkstationUrl("");
     onClose();
   };
 
@@ -160,6 +165,98 @@ export default function CreateTaskModal({ isOpen, onClose, onCreate }: CreateTas
                   ))}
                 </div>
               </div>
+
+              {/* Workstation Target URL Configuration */}
+              <div className="space-y-1.5 border-t border-neutral-900/40 pt-3">
+                <div className="flex items-center justify-between">
+                  <label className="block text-[10px] font-mono text-neutral-500 uppercase tracking-wider">CHAMBER WORKSTATION URL (EMBED TARGET)</label>
+                  <span className="text-[9px] font-mono text-cyan-500/80">OPTIONAL PORTAL</span>
+                </div>
+                <input
+                  id="task_workstation_url"
+                  type="text"
+                  value={workstationUrl}
+                  onChange={(e) => setWorkstationUrl(e.target.value)}
+                  placeholder="e.g. https://tryhackme.com or custom learn portal"
+                  autoComplete="off"
+                  className="w-full bg-[#070709] border border-neutral-800 focus:border-cyan-500 rounded-md p-2 text-xs text-white placeholder-neutral-700 focus:outline-none focus:ring-1 focus:ring-cyan-500 transition-all font-sans"
+                />
+                
+                {/* Platform Preset Badges */}
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {[
+                    { name: "TryHackMe", value: "https://tryhackme.com" },
+                    { name: "LeetCode", value: "https://leetcode.com" },
+                    { name: "GitHub", value: "https://github.com" },
+                    { name: "Duolingo", value: "https://duolingo.com" },
+                    { name: "fCC", value: "https://www.freecodecamp.org" },
+                    { name: "Clear", value: "" }
+                  ].map((preset) => (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      onClick={() => setWorkstationUrl(preset.value)}
+                      className={`text-[9px] font-mono px-2 py-0.5 rounded border transition-all duration-150 ${
+                        workstationUrl === preset.value
+                          ? "border-cyan-500/50 bg-cyan-950/20 text-cyan-400"
+                          : "border-neutral-900 bg-neutral-950/40 text-neutral-500 hover:text-neutral-400 hover:border-neutral-800"
+                      }`}
+                    >
+                      {preset.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Blueprint Integrity Realtime Analytics */}
+              {title.trim().length > 0 && (
+                <div className={`p-3 rounded-lg border font-mono text-[10px] space-y-2 transition-all duration-300 ${
+                  integrity.level === "WEAK"
+                    ? "border-rose-900/40 bg-rose-950/10 text-rose-450"
+                    : integrity.level === "MEDIUM"
+                    ? "border-amber-900/30 bg-amber-950/5 text-amber-500"
+                    : integrity.level === "STRONG"
+                    ? "border-cyan-900/30 bg-cyan-950/5 text-cyan-400"
+                    : "border-emerald-900/30 bg-emerald-950/5 text-emerald-400"
+                }`}>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold tracking-wider uppercase flex items-center gap-1.5">
+                      {integrity.level === "WEAK" ? (
+                        <ShieldAlert size={12} className="text-rose-500 animate-pulse" />
+                      ) : (
+                        <BadgeCheck size={12} className={integrity.level === "ELITE" ? "text-emerald-400 animate-bounce" : "text-cyan-400"} />
+                      )}
+                      BLUEPRINT INTEGRITY: {integrity.level}
+                    </span>
+                    <span className="font-bold">{integrity.score}/100</span>
+                  </div>
+
+                  {/* Micro Progress Bar */}
+                  <div className="w-full bg-neutral-950 rounded h-1 overflow-hidden border border-neutral-900">
+                    <div 
+                      className={`h-full transition-all duration-300 ${
+                        integrity.level === "WEAK"
+                          ? "bg-rose-500"
+                          : integrity.level === "MEDIUM"
+                          ? "bg-amber-500"
+                          : integrity.level === "STRONG"
+                          ? "bg-cyan-500"
+                          : "bg-emerald-500"
+                      }`}
+                      style={{ width: `${integrity.score}%` }}
+                    />
+                  </div>
+
+                  <p className="leading-relaxed opacity-90">{integrity.feedback}</p>
+
+                  <div className="flex justify-between text-[9px] text-neutral-500 pt-1 border-t border-neutral-900/30">
+                    <span>REWARD INDEX: <strong className={
+                      integrity.level === "WEAK" ? "text-rose-400" : integrity.level === "ELITE" ? "text-emerald-400" : "text-cyan-400"
+                    }>{integrity.multiplier}x multiplier</strong></span>
+                    <span>{integrity.level === "WEAK" ? "⚠️ FARM WARNING" : "COMPLIANT STATUS"}</span>
+                  </div>
+                </div>
+              )}
 
               {/* Submit button */}
               <button

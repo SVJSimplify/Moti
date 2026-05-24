@@ -43,6 +43,8 @@ export interface Task {
   status: "unstarted" | "doing" | "verifying" | "completed" | "failed";
   focusSession?: FocusSession;
   verificationLog?: TaskVerificationLog;
+  qualityScore?: number; // 0-100 blueprint integrity level
+  workstationUrl?: string; // Optional embedded workstation url
 }
 
 export interface UserStats {
@@ -56,7 +58,31 @@ export interface UserStats {
   totalCompletedTasks: number;
   totalFocusMinutes: number;
   lastDecayCheckTime: number; // Timestamp of last check for inactivity decay
+  dailyTasks?: DailyTask[];  // Caches daily tasks for the current day
 }
+
+export interface DailyTask {
+  id: string;
+  title: string;
+  description: string;
+  expReward: number;
+  rpReward: number;
+  completed: boolean;
+  progress: number;
+  target: number;
+  type: "focus_minutes" | "complete_count" | "high_rating" | "pass_check";
+}
+
+export interface LeaderboardPlayer {
+  name: string;
+  rankPoints: number;
+  rank: Rank;
+  isCurrentUser?: boolean;
+  avatarColor: string;
+  status: "ONLINE" | "OFFLINE" | "ACTIVE Focus";
+  streak: number;
+}
+
 
 export interface HistoryEvent {
   id: string;
