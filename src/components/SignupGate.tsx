@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { UserSession } from "../types";
 import { getSecureItem, setSecureItem } from "../lib/secureStorage";
+import { loginProfile, forgotPassword, saveProfile } from "../apiClient";
 
 interface SignupGateProps {
   onCompleteAuth: (
@@ -172,23 +173,20 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
     }
 
     try {
-      // 1. Try server-side validation check
-      const response = await fetch("/api/profiles/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), passcode: passcode })
-      });
-
-      if (response.ok) {
-        const payload = await response.json();
+      const payload = await loginProfile(name.trim(), passcode);
+      if (payload.success) {
         setSecurityMessage({ text: "Cloud sync auth cleared. Operator link re-established.", type: "success" });
         setTimeout(() => {
           onCompleteAuth(payload.session, payload.stats, payload.tasks, payload.history);
         }, 600);
         return;
       }
-    } catch (err) {
-      console.warn("Could not reach synchronization server. Falling back to secure local sandbox lookup.");
+    } catch (err: any) {
+      if (err.message && err.message.includes("passcode")) {
+        setSecurityMessage({ text: err.message, type: "error" });
+        return;
+      }
+      console.warn("Could not reach synchronization server. Falling back to secure local sandbox lookup.", err);
     }
 
     // 2. Local fallback verification matching local storage records
@@ -292,29 +290,15 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
     }
 
     try {
-      const response = await fetch("/api/profiles/forgot-password", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), email: recoveryEmail.trim() })
-      });
-
-      if (response.ok) {
-        const payload = await response.json();
-        setSecurityMessage({
-          text: payload.message || "Decryption cleared! Stored credentials recovered safely.",
-          type: "success"
-        });
-        setRecoveredPasscode(payload.passcode);
-      } else {
-        const errorData = await response.json();
-        setSecurityMessage({
-          text: errorData.error || "Decryption failed: Credentials signatures mismatched.",
-          type: "error"
-        });
-      }
-    } catch (err) {
+      const payload = await forgotPassword(name.trim(), recoveryEmail.trim());
       setSecurityMessage({
-        text: "Database offline. Check link interface connectivity.",
+        text: payload.message || "Decryption cleared! Stored credentials recovered safely.",
+        type: "success"
+      });
+      setRecoveredPasscode(payload.passcode);
+    } catch (err: any) {
+      setSecurityMessage({
+        text: err.message || "Database offline. Check link interface connectivity.",
         type: "error"
       });
     }
@@ -400,19 +384,15 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
       passcode: passcode
     };
 
-    // Auto-save snapshots server-side globally
-    fetch("/api/profiles/save", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: name.trim(),
-        passcode: passcode,
-        goals: goals.trim(),
-        age: Number(age),
-        email: email.trim(),
-        signupTime: userSessionData.signupTime,
-        secureToken: uniqueSessionToken
-      })
+    // Auto-save snapshots server-side globally or directly to client-side Supabase
+    saveProfile({
+      name: name.trim(),
+      passcode: passcode,
+      goals: goals.trim(),
+      age: Number(age),
+      email: email.trim(),
+      signupTime: userSessionData.signupTime,
+      secureToken: uniqueSessionToken
     }).catch(() => {});
 
     setSecurityMessage({ text: "Profile calibrated! Access established.", type: "success" });

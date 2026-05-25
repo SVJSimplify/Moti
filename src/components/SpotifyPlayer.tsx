@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
+import { checkYoutubeAvailability } from "../apiClient";
 import { 
   Music, 
   Play, 
@@ -189,19 +190,11 @@ export default function SpotifyPlayer({ onRewardXP }: SpotifyPlayerProps = {}) {
         // Trigger individual verification safely
         (async () => {
           try {
-            const res = await fetch(`/api/youtube/check?id=${encodeURIComponent(pl.embedId)}`);
-            if (res.ok) {
-              const data = await res.json();
-              setPlaylistAvailability((inner) => ({
-                ...inner,
-                [pl.id]: data.available ? "available" : "unavailable"
-              }));
-            } else {
-              setPlaylistAvailability((inner) => ({
-                ...inner,
-                [pl.id]: "available"
-              }));
-            }
+            const data = await checkYoutubeAvailability(pl.embedId);
+            setPlaylistAvailability((inner) => ({
+              ...inner,
+              [pl.id]: data.available ? "available" : "unavailable"
+            }));
           } catch (err) {
             setPlaylistAvailability((inner) => ({
               ...inner,

@@ -48,6 +48,7 @@ import { getBloodlines, updateCurrentUserInClans, createBloodline as createClanF
 import BloodlinesClanPortal from "./components/BloodlinesClanPortal";
 import AISuggestions from "./components/AISuggestions";
 import { getSecureItem, setSecureItem } from "./lib/secureStorage";
+import { fetchLeaderboard, saveProfile, verifyTask } from "./apiClient";
 
 // Precise defaults for premium appearance on first boot
 const DEFAULT_TASKS: Task[] = [
@@ -150,32 +151,29 @@ export default function App() {
 
     const fetchRealDbLeaderboard = async () => {
       try {
-        const response = await fetch("/api/leaderboard");
-        if (response.ok) {
-          const list = await response.json();
-          if (Array.isArray(list) && list.length > 0) {
-            // Check if current user is present in Supabase listings. If not, merge active current user context
-            const hasUser = list.some((p: any) => p.name.toLowerCase() === session.name.toLowerCase());
-            if (hasUser) {
-              setLeaderboard(list);
-            } else {
-              // Inject current user into results
-              const userPlayer: LeaderboardPlayer = {
-                name: session.name,
-                rankPoints: stats.rankPoints,
-                rank: stats.rank,
-                isCurrentUser: true,
-                avatarColor: "from-teal-400 to-emerald-400 animate-pulse",
-                status: isOnline ? "ONLINE" : "OFFLINE",
-                streak: stats.dailyStreak
-              };
-              const merged = [...list.filter((p: any) => p.name.toLowerCase() !== session.name.toLowerCase()), userPlayer];
-              setLeaderboard(merged.sort((a, b) => b.rankPoints - a.rankPoints));
-            }
+        const list = await fetchLeaderboard();
+        if (Array.isArray(list) && list.length > 0) {
+          // Check if current user is present in Supabase listings. If not, merge active current user context
+          const hasUser = list.some((p: any) => p.name.toLowerCase() === session.name.toLowerCase());
+          if (hasUser) {
+            setLeaderboard(list);
           } else {
-            // If empty (e.g., Supabase table empty or offline fallback), load local simulation data
-            setLeaderboard(localStandings);
+            // Inject current user into results
+            const userPlayer: LeaderboardPlayer = {
+              name: session.name,
+              rankPoints: stats.rankPoints,
+              rank: stats.rank,
+              isCurrentUser: true,
+              avatarColor: "from-teal-400 to-emerald-400 animate-pulse",
+              status: isOnline ? "ONLINE" : "OFFLINE",
+              streak: stats.dailyStreak
+            };
+            const merged = [...list.filter((p: any) => p.name.toLowerCase() !== session.name.toLowerCase()), userPlayer];
+            setLeaderboard(merged.sort((a, b) => b.rankPoints - a.rankPoints));
           }
+        } else {
+          // If empty (e.g., Supabase table empty or offline fallback), load local simulation data
+          setLeaderboard(localStandings);
         }
       } catch (err) {
         // Safe silent fallback to offline simulation
@@ -269,20 +267,17 @@ export default function App() {
   ) => {
     if (!curSession || !curSession.passcode) return;
     try {
-      await fetch("/api/profiles/save", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: curSession.name,
-          passcode: curSession.passcode,
-          stats: curStats,
-          tasks: curTasks,
-          history: curHistory,
-          goals: curSession.goals,
-          age: curSession.age,
-          signupTime: curSession.signupTime,
-          secureToken: curSession.secureToken
-        })
+      await saveProfile({
+        name: curSession.name,
+        passcode: curSession.passcode,
+        stats: curStats,
+        tasks: curTasks,
+        history: curHistory,
+        goals: curSession.goals,
+        age: curSession.age,
+        signupTime: curSession.signupTime,
+        secureToken: curSession.secureToken,
+        email: curSession.email
       });
     } catch (e) {
       // Offline fallback is expected and handled silently
@@ -770,44 +765,23 @@ export default function App() {
 
     let evaluatedOffline = false;
 
-    if (isOnline) {
-      try {
-        // Call standard Node back-end for genuine verifying evaluation
-        const res = await fetch("/api/verify-task", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            taskTitle: activeTask.title,
-            taskDescription: activeTask.description,
-            proofDescription: proof
-          })
-        });
-
-        if (res.ok) {
-          const responsePayload = await res.json();
-          auditResult = {
-            verified: responsePayload.verified,
-            rating: responsePayload.rating,
-            expMultiplier: responsePayload.expMultiplier,
-            feedback: responsePayload.feedback,
-            detectedAIGeneratorActive: responsePayload.detectedAIGeneratorActive || false,
-            aiDetectionScore: responsePayload.aiDetectionScore || 0,
-            aiReasoning: responsePayload.aiReasoning || ""
-          };
-          if (responsePayload.bypass) {
-            setIsBypassMode(true);
-          }
-        } else {
-          // If API key is not defined on server or errors occur, use the client offline backup analyzer
-          evaluatedOffline = true;
-          auditResult = checkOfflineProofValidation(proof);
-        }
-      } catch (error) {
-        console.warn("Fetch failed, evaluating offline locally instead.", error);
+    try {
+      const responsePayload = await verifyTask(activeTask.title, activeTask.description, proof);
+      auditResult = {
+        verified: responsePayload.verified,
+        rating: responsePayload.rating,
+        expMultiplier: responsePayload.expMultiplier,
+        feedback: responsePayload.feedback,
+        detectedAIGeneratorActive: responsePayload.detectedAIGeneratorActive || false,
+        aiDetectionScore: responsePayload.aiDetectionScore || 0,
+        aiReasoning: responsePayload.aiReasoning || ""
+      };
+      // If offline heuristic was triggered or we fell back locally, flag it
+      if (!isOnline) {
         evaluatedOffline = true;
-        auditResult = checkOfflineProofValidation(proof);
       }
-    } else {
+    } catch (error) {
+      console.warn("Verification failed, evaluating offline locally instead.", error);
       evaluatedOffline = true;
       auditResult = checkOfflineProofValidation(proof);
     }
@@ -1656,23 +1630,20 @@ export default function App() {
                           if (session) {
                             setSystemMessage({ text: "Broadcasting identity core to network cloud server...", type: "info" });
                             try {
-                              const res = await fetch("/api/profiles/save", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({
-                                  name: session.name,
-                                  passcode: session.passcode,
-                                  stats: stats,
-                                  tasks: tasks,
-                                  history: history,
-                                  goals: session.goals,
-                                  age: session.age,
-                                  signupTime: session.signupTime,
-                                  secureToken: session.secureToken
-                                })
+                              const result = await saveProfile({
+                                name: session.name,
+                                passcode: session.passcode,
+                                stats: stats,
+                                tasks: tasks,
+                                history: history,
+                                goals: session.goals,
+                                age: session.age,
+                                signupTime: session.signupTime,
+                                secureToken: session.secureToken,
+                                email: session.email
                               });
-                              if (res.ok) {
-                                setSystemMessage({ text: "Core Database Synced: Cloud snap archive generated successfully.", type: "success" });
+                              if (result.success) {
+                                setSystemMessage({ text: result.message || "Core Database Synced: Cloud snap archive generated successfully.", type: "success" });
                               } else {
                                 throw new Error();
                               }

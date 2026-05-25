@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Sparkles, Loader2, ArrowRight, BookOpen, Target, Check, RefreshCw, Layers } from "lucide-react";
 import { TaskCategory, TaskDifficulty, HistoryEvent, Task } from "../types";
+import { suggestTasks } from "../apiClient";
 
 interface AISuggestionsProps {
   userGoals: string;
@@ -35,21 +36,7 @@ export default function AISuggestions({
     setError(null);
     setDeployedIndexes([]);
     try {
-      const response = await fetch("/api/gemini/suggest", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          goals: userGoals,
-          history: history,
-          currentTasks: currentTasks
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error("Handshake connection refused by AI calibration core.");
-      }
-
-      const data = await response.json();
+      const data = await suggestTasks(userGoals, history, currentTasks);
       if (data && Array.isArray(data.suggestions)) {
         setSuggestions(data.suggestions);
       } else {
