@@ -30,6 +30,11 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  // Only handle GET requests
+  if (event.request.method !== "GET") {
+    return;
+  }
+
   // Only intercept local requests
   if (event.request.url.startsWith(self.location.origin)) {
     const url = new URL(event.request.url);
@@ -45,7 +50,9 @@ self.addEventListener("fetch", (event) => {
           if (networkResponse && networkResponse.status === 200 && networkResponse.type === "basic") {
             const cacheCopy = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, cacheCopy);
+              cache.put(event.request, cacheCopy).catch((err) => {
+                console.debug("[Service Worker] Cache put ignored/failed:", err);
+              });
             });
           }
           return networkResponse;
