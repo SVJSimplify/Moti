@@ -174,6 +174,50 @@ export default function SpotifyPlayer({ onRewardXP }: SpotifyPlayerProps = {}) {
   const [freqBars, setFreqBars] = useState<number[]>(new Array(16).fill(5));
   const visualizerIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
+  // YouTube Playlist Availability tracking state
+  const [playlistAvailability, setPlaylistAvailability] = useState<Record<string, "checking" | "available" | "unavailable">>({});
+
+  // Auto-verify all available YouTube streams on change or load
+  const playlistsLength = youtubePlaylists.length;
+  useEffect(() => {
+    youtubePlaylists.forEach((pl) => {
+      if (pl.source !== "YOUTUBE") return;
+
+      setPlaylistAvailability((prev) => {
+        if (prev[pl.id]) return prev; // Already verifying or verified
+
+        // Trigger individual verification safely
+        (async () => {
+          try {
+            const res = await fetch(`/api/youtube/check?id=${encodeURIComponent(pl.embedId)}`);
+            if (res.ok) {
+              const data = await res.json();
+              setPlaylistAvailability((inner) => ({
+                ...inner,
+                [pl.id]: data.available ? "available" : "unavailable"
+              }));
+            } else {
+              setPlaylistAvailability((inner) => ({
+                ...inner,
+                [pl.id]: "available"
+              }));
+            }
+          } catch (err) {
+            setPlaylistAvailability((inner) => ({
+              ...inner,
+              [pl.id]: "available" // Quiet fallback to available on connection issues
+            }));
+          }
+        })();
+
+        return {
+          ...prev,
+          [pl.id]: "checking"
+        };
+      });
+    });
+  }, [playlistsLength]);
+
   // Load and mount initial caches
   useEffect(() => {
     // Load custom playlists from localStorage on mount
@@ -714,9 +758,22 @@ export default function SpotifyPlayer({ onRewardXP }: SpotifyPlayerProps = {}) {
 
         {/* Informative status blocks and dynamic banners */}
         {selectedPlaylist.source === "YOUTUBE" ? (
-          <div className="text-[10px] p-2.5 bg-cyan-950/10 border border-cyan-900/20 text-cyan-400 theme-accent-text rounded font-mono leading-normal text-left">
-            📺 <span className="font-bold">UNRESTRICTED SESSIONS ACTIVE</span>: Connected to YouTube networks. Serves full-length high-fidelity soundtracks and study streams with zero limits!
-          </div>
+          playlistAvailability[selectedPlaylist.id] === "unavailable" ? (
+            <div className="text-[10px] p-2.5 bg-rose-950/15 border border-rose-900/30 text-rose-400 rounded font-mono leading-normal text-left flex flex-col gap-1 border-dashed">
+              <span className="font-bold text-rose-300 flex items-center gap-1">⚠️ CHANNEL OFFLINE / RESTRICTED</span>
+              <p className="text-[9.5px] text-zinc-400 leading-normal">
+                This study stream/playlist appears to be deleted, geoblocked, or set to private. We recommend selecting another highly active stream, running procedural white synth frequencies, or linking a custom YouTube URL.
+              </p>
+            </div>
+          ) : playlistAvailability[selectedPlaylist.id] === "checking" ? (
+            <div className="text-[10px] p-2.5 bg-zinc-950 border border-zinc-900/40 text-zinc-400 rounded font-mono leading-normal text-left animate-pulse">
+              🔍 Re-routing carrier wave packets. Verifying stream validation signatures...
+            </div>
+          ) : (
+            <div className="text-[10px] p-2.5 bg-cyan-950/10 border border-cyan-900/20 text-cyan-400 theme-accent-text rounded font-mono leading-normal text-left">
+              📺 <span className="font-bold">UNRESTRICTED SESSIONS ACTIVE</span>: Connected to YouTube networks. Serves stable high-fidelity focus waves!
+            </div>
+          )
         ) : selectedPlaylist.source === "SYNTH" ? (
           <div className="text-[10px] p-2.5 bg-emerald-950/10 border border-emerald-900/20 text-emerald-400 theme-success-text rounded font-mono leading-normal text-left">
             ⚡ <span className="font-bold">Acoustic Shield active</span>: Offline physical audio oscillator running directly on device client context.
@@ -943,8 +1000,16 @@ export default function SpotifyPlayer({ onRewardXP }: SpotifyPlayerProps = {}) {
                           className="w-full text-left flex flex-col focus:outline-none"
                         >
                           <div className="flex items-center justify-between w-full">
-                            <span className="text-[9.5px] font-bold tracking-tight uppercase truncate max-w-[130px]">{pl.name}</span>
-                            <span className="text-[7px] bg-cyan-950 border border-cyan-900/40 text-cyan-400 px-1 rounded">YT_LIVE</span>
+                            <span className="text-[9.5px] font-bold tracking-tight uppercase truncate max-w-[110px] sm:max-w-[130px]">{pl.name}</span>
+                            {playlistAvailability[pl.id] === "checking" && (
+                              <span className="text-[7px] bg-zinc-900 border border-zinc-800 text-zinc-500 px-1.5 py-0.5 rounded font-normal animate-pulse">CHECKING...</span>
+                            )}
+                            {playlistAvailability[pl.id] === "unavailable" && (
+                              <span className="text-[7.5px] bg-rose-955/40 border border-rose-800/40 text-rose-400 px-1.5 py-0.5 rounded font-bold uppercase tracking-wider flex items-center gap-0.5">⚠️ OFFLINE</span>
+                            )}
+                            {(playlistAvailability[pl.id] === "available" || !playlistAvailability[pl.id]) && (
+                              <span className="text-[7px] bg-emerald-950/40 border border-emerald-800/40 text-emerald-400 px-1.5 py-0.5 rounded font-semibold uppercase tracking-wider">● ACTIVE</span>
+                            )}
                           </div>
                           <p className="text-[8.5px] text-zinc-550 leading-relaxed truncate mt-0.5">{pl.desc}</p>
                         </button>

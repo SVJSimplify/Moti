@@ -744,6 +744,49 @@ app.post("/api/gemini/suggest", async (req, res) => {
   }
 });
 
+// GET YOUTUBE PLAYLIST/VIDEO AVAILABILITY STATUS
+app.get("/api/youtube/check", async (req, res) => {
+  const { id } = req.query;
+  if (!id) {
+    return res.status(400).json({ error: "Missing YouTube ID" });
+  }
+
+  const embedId = String(id).trim();
+  let checkUrl = "";
+
+  // Classify whether it is a playlist or video
+  if (embedId.includes("list=")) {
+    const matches = embedId.match(/list=([^&/]+)/);
+    const listId = matches ? matches[1] : embedId.split("list=")[1];
+    checkUrl = `https://www.youtube.com/oembed?url=https://www.youtube.com/playlist?list=${listId}&format=json`;
+  } else if (embedId.startsWith("PL") || embedId.length > 15) {
+    // Standard playlist pattern PL...
+    checkUrl = `https://www.youtube.com/oembed?url=https://www.youtube.com/playlist?list=${embedId}&format=json`;
+  } else {
+    // Individual focus session video
+    checkUrl = `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${embedId}&format=json`;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000); // Fail-safe short timeout
+    
+    const response = await fetch(checkUrl, { signal: controller.signal });
+    clearTimeout(timeoutId);
+
+    if (response.status === 200) {
+      return res.json({ available: true });
+    } else {
+      console.warn(`[YouTube Check] ID ${embedId} checked via ${checkUrl} returned status: ${response.status}`);
+      return res.json({ available: false, status: response.status });
+    }
+  } catch (err: any) {
+    console.warn(`[YouTube Check Error] Could not verify ${embedId}:`, err.message || err);
+    // Assume available on network blockages so we don't block user's lists unnecessarily
+    return res.json({ available: true, fallback: true });
+  }
+});
+
 // GET SPOTIFY AUTHORIZATION URL
 app.get("/api/auth/spotify/url", (req, res) => {
   const clientId = process.env.SPOTIFY_CLIENT_ID;
