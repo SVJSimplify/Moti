@@ -47,6 +47,7 @@ import { LeaderboardPlayer, DailyTask } from "./types";
 import { getBloodlines, updateCurrentUserInClans, createBloodline as createClanFn, joinBloodline as joinClanFn, inviteSimulatedMemberToClan as recruitMemberFn } from "./lib/bloodlines";
 import BloodlinesClanPortal from "./components/BloodlinesClanPortal";
 import AISuggestions from "./components/AISuggestions";
+import { getSecureItem, setSecureItem } from "./lib/secureStorage";
 
 // Precise defaults for premium appearance on first boot
 const DEFAULT_TASKS: Task[] = [
@@ -133,36 +134,68 @@ export default function App() {
 
   const [leaderboard, setLeaderboard] = useState<LeaderboardPlayer[]>([]);
 
-  // Refresh leaderboard when points/session/status changes
+  // Fetch true global database leaderboard from Supabase-backed API with fallback mapping
   useEffect(() => {
-    if (session) {
-      const liveData = getLeaderboardData(
-        session.name,
-        stats.rankPoints,
-        stats.rank,
-        stats.dailyStreak,
-        isOnline
-      );
-      setLeaderboard(liveData);
-    }
+    if (!session) return;
+
+    // Load instant offline/simulation standings first
+    const localStandings = getLeaderboardData(
+      session.name,
+      stats.rankPoints,
+      stats.rank,
+      stats.dailyStreak,
+      isOnline
+    );
+    setLeaderboard(localStandings);
+
+    const fetchRealDbLeaderboard = async () => {
+      try {
+        const response = await fetch("/api/leaderboard");
+        if (response.ok) {
+          const list = await response.json();
+          if (Array.isArray(list) && list.length > 0) {
+            // Check if current user is present in Supabase listings. If not, merge active current user context
+            const hasUser = list.some((p: any) => p.name.toLowerCase() === session.name.toLowerCase());
+            if (hasUser) {
+              setLeaderboard(list);
+            } else {
+              // Inject current user into results
+              const userPlayer: LeaderboardPlayer = {
+                name: session.name,
+                rankPoints: stats.rankPoints,
+                rank: stats.rank,
+                isCurrentUser: true,
+                avatarColor: "from-teal-400 to-emerald-400 animate-pulse",
+                status: isOnline ? "ONLINE" : "OFFLINE",
+                streak: stats.dailyStreak
+              };
+              const merged = [...list.filter((p: any) => p.name.toLowerCase() !== session.name.toLowerCase()), userPlayer];
+              setLeaderboard(merged.sort((a, b) => b.rankPoints - a.rankPoints));
+            }
+          } else {
+            // If empty (e.g., Supabase table empty or offline fallback), load local simulation data
+            setLeaderboard(localStandings);
+          }
+        }
+      } catch (err) {
+        // Safe silent fallback to offline simulation
+        setLeaderboard(localStandings);
+      }
+    };
+
+    fetchRealDbLeaderboard();
+    const interval = setInterval(fetchRealDbLeaderboard, 86400000); // Check database peers every 24 hours
+    return () => clearInterval(interval);
   }, [session, stats.rankPoints, stats.rank, stats.dailyStreak, isOnline]);
 
-  // Periodic simulated competitor advancements to keep ladder dynamic
+  // Periodic simulated competitor advancements (kept as active mock matrix when offline/sandbox is preferred)
   useEffect(() => {
     if (!session) return;
     const interval = setInterval(() => {
       simulateCompetitorUpdates(session.name);
-      const liveData = getLeaderboardData(
-        session.name,
-        stats.rankPoints,
-        stats.rank,
-        stats.dailyStreak,
-        isOnline
-      );
-      setLeaderboard(liveData);
-    }, 45000); // 45 seconds interval
+    }, 86400000); // 1 day interval for simulator progression
     return () => clearInterval(interval);
-  }, [session, stats.rankPoints, stats.rank, stats.dailyStreak, isOnline]);
+  }, [session]);
   
   const [theme, setTheme] = useState<string>(() => {
     return localStorage.getItem("velocity_app_theme") || "slate";
@@ -256,49 +289,93 @@ export default function App() {
     }
   };
 
-  // Load state from localStorage on init
+  // Load state from localStorage on init securely with encryption
   useEffect(() => {
     try {
-      const savedSession = localStorage.getItem("velocity_session");
       let parsedSession: UserSession | null = null;
-
-      if (savedSession) {
-        parsedSession = JSON.parse(savedSession);
-        setSession(parsedSession);
+      try {
+        const encryptedSession = getSecureItem<UserSession>("velocity_session");
+        if (encryptedSession) {
+          parsedSession = encryptedSession;
+          setSession(parsedSession);
+        }
+      } catch (err) {
+        // Fallback to legacy plaintext load if old session exists unencrypted
+        const oldPlainRaw = localStorage.getItem("velocity_session");
+        if (oldPlainRaw) {
+          try {
+            parsedSession = JSON.parse(oldPlainRaw);
+            setSession(parsedSession);
+            // Auto encrypt to secure block format
+            setSecureItem("velocity_session", parsedSession);
+          } catch (migrateErr) {}
+        }
       }
 
       const suffix = parsedSession ? `_${parsedSession.name.trim().toLowerCase()}` : "";
+      const secretKey = parsedSession?.passcode;
 
-      const savedTasks = localStorage.getItem(`velocity_tasks${suffix}`) || localStorage.getItem("velocity_tasks");
-      const savedStats = localStorage.getItem(`velocity_stats${suffix}`) || localStorage.getItem("velocity_stats");
-      const savedHistory = localStorage.getItem(`velocity_history${suffix}`) || localStorage.getItem("velocity_history");
-
-      if (savedTasks) setTasks(JSON.parse(savedTasks));
+      // Load tasks securely
+      let loadedTasks: Task[] | null = null;
+      try {
+        loadedTasks = getSecureItem<Task[]>(`velocity_tasks${suffix}`, secretKey) ||
+                     getSecureItem<Task[]>("velocity_tasks", secretKey);
+      } catch (err) {
+        // Failover legacy plaintext
+        const rawPlain = localStorage.getItem(`velocity_tasks${suffix}`) || localStorage.getItem("velocity_tasks");
+        if (rawPlain) {
+          try { loadedTasks = JSON.parse(rawPlain); } catch {}
+        }
+      }
+      if (loadedTasks) setTasks(loadedTasks);
       else setTasks(DEFAULT_TASKS);
 
-      if (savedStats) {
-        const parsedStats = JSON.parse(savedStats);
-        setStats(ensureDailyTasks(parsedStats));
+      // Load stats securely
+      let loadedStats: UserStats | null = null;
+      try {
+        loadedStats = getSecureItem<UserStats>(`velocity_stats${suffix}`, secretKey) ||
+                     getSecureItem<UserStats>("velocity_stats", secretKey);
+      } catch (err) {
+        const rawPlain = localStorage.getItem(`velocity_stats${suffix}`) || localStorage.getItem("velocity_stats");
+        if (rawPlain) {
+          try { loadedStats = JSON.parse(rawPlain); } catch {}
+        }
+      }
+      if (loadedStats) {
+        setStats(ensureDailyTasks(loadedStats));
       } else {
         setStats(ensureDailyTasks(DEFAULT_STATS));
       }
 
-      if (savedHistory) setHistory(JSON.parse(savedHistory));
+      // Load history securely
+      let loadedHistory: HistoryEvent[] | null = null;
+      try {
+        loadedHistory = getSecureItem<HistoryEvent[]>(`velocity_history${suffix}`, secretKey) ||
+                        getSecureItem<HistoryEvent[]>("velocity_history", secretKey);
+      } catch (err) {
+        const rawPlain = localStorage.getItem(`velocity_history${suffix}`) || localStorage.getItem("velocity_history");
+        if (rawPlain) {
+          try { loadedHistory = JSON.parse(rawPlain); } catch {}
+        }
+      }
+      if (loadedHistory) setHistory(loadedHistory);
       else setHistory(DEFAULT_HISTORY);
+
     } catch (e) {
-      console.warn("Could not load application state from localStorage. Using defaults.", e);
+      console.warn("Could not load secure application state from localStorage. Using defaults.", e);
       setTasks(DEFAULT_TASKS);
       setStats(DEFAULT_STATS);
       setHistory(DEFAULT_HISTORY);
     }
   }, []);
 
-  // Save states to local storage on changes
+  // Save states securely to local storage on changes (using password-derived lock keys)
   useEffect(() => {
     if (tasks.length > 0) {
-      localStorage.setItem("velocity_tasks", JSON.stringify(tasks));
+      const secretKey = session?.passcode;
+      setSecureItem("velocity_tasks", tasks, secretKey);
       if (session) {
-        localStorage.setItem(`velocity_tasks_${session.name.trim().toLowerCase()}`, JSON.stringify(tasks));
+        setSecureItem(`velocity_tasks_${session.name.trim().toLowerCase()}`, tasks, secretKey);
         syncProfileToServer(session, stats, tasks, history);
       }
     }
@@ -306,9 +383,10 @@ export default function App() {
 
   useEffect(() => {
     if (stats.lastDecayCheckTime > 0) {
-      localStorage.setItem("velocity_stats", JSON.stringify(stats));
+      const secretKey = session?.passcode;
+      setSecureItem("velocity_stats", stats, secretKey);
       if (session) {
-        localStorage.setItem(`velocity_stats_${session.name.trim().toLowerCase()}`, JSON.stringify(stats));
+        setSecureItem(`velocity_stats_${session.name.trim().toLowerCase()}`, stats, secretKey);
         setBloodlines((prevClans) => {
           return updateCurrentUserInClans(prevClans, session.name, stats.rankPoints, stats.rank, stats.dailyStreak);
         });
@@ -319,9 +397,10 @@ export default function App() {
 
   useEffect(() => {
     if (history.length > 0) {
-      localStorage.setItem("velocity_history", JSON.stringify(history));
+      const secretKey = session?.passcode;
+      setSecureItem("velocity_history", history, secretKey);
       if (session) {
-        localStorage.setItem(`velocity_history_${session.name.trim().toLowerCase()}`, JSON.stringify(history));
+        setSecureItem(`velocity_history_${session.name.trim().toLowerCase()}`, history, secretKey);
         syncProfileToServer(session, stats, tasks, history);
       }
     }
@@ -996,7 +1075,7 @@ export default function App() {
       <SignupGate
         onCompleteAuth={(sessionData, customStats, customTasks, customHistory) => {
           setSession(sessionData);
-          localStorage.setItem("velocity_session", JSON.stringify(sessionData));
+          setSecureItem("velocity_session", sessionData);
 
           const user = sessionData.name.trim().toLowerCase();
 

@@ -4,6 +4,7 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 import http from "node:http";
+import { createClient } from "@supabase/supabase-js";
 
 dotenv.config();
 
@@ -320,12 +321,66 @@ app.post("/api/verify-task", async (req, res) => {
   }
 });
 
+// Lazy-initialized Supabase Client
+let supabaseClient: any = null;
+function getSupabase() {
+  if (!supabaseClient) {
+    const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+    const anonKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+    if (url && anonKey) {
+      try {
+        supabaseClient = createClient(url, anonKey);
+        console.log("[Supabase Config] Connection established successfully with credentials.");
+      } catch (err) {
+        console.warn("[Supabase Config] Initialize failed:", err);
+      }
+    } else {
+      console.warn("[Supabase Config] Credentials not configured. Local memory layers will handle telemetry flow safely.");
+    }
+  }
+  return supabaseClient;
+}
+
 // Simple memory-based storage for user accounts to avoid losing accounts on refresh/device changes
 const profilesStore = new Map<string, any>();
 
-// SAVE PROFILE SNAPSHOT TO SERVER MEMORY
-app.post("/api/profiles/save", (req, res) => {
-  const { name, passcode, stats, tasks, history, goals, age, signupTime, secureToken } = req.body;
+// GET LEADERBOARDS FROM CLOUD OR FALLBACK TO MEMORY
+app.get("/api/leaderboard", async (req, res) => {
+  const supabase = getSupabase();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("leaderboard")
+        .select("*")
+        .order("rank_points", { ascending: false })
+        .limit(20);
+
+      if (error) {
+        throw error;
+      }
+
+      if (data && data.length > 0) {
+        const formatted = data.map((item: any) => ({
+          name: item.name,
+          rankPoints: item.rank_points,
+          rank: item.rank,
+          avatarColor: item.avatar_color || "from-teal-400 to-emerald-400 animate-pulse",
+          status: item.status || "ONLINE",
+          streak: item.streak || 0
+        }));
+        return res.json(formatted);
+      }
+    } catch (e) {
+      console.warn("[Supabase Fetch Leaderboard Fallback] Running local database translation:", e);
+    }
+  }
+  // Return empty array indicating fallback needs to combine simulated/local users
+  return res.json([]);
+});
+
+// SAVE PROFILE SNAPSHOT TO SERVER MEMORY AND CLOUD DATABASE
+app.post("/api/profiles/save", async (req, res) => {
+  const { name, passcode, stats, tasks, history, goals, age, signupTime, secureToken, email } = req.body;
   if (!name || !passcode) {
     return res.status(400).json({ error: "Name and passcode are required for profile calibration sync." });
   }
@@ -341,23 +396,121 @@ app.post("/api/profiles/save", (req, res) => {
       signupTime: signupTime || new Date().toISOString(),
       secureToken: secureToken || `SEC-CAL-${Math.floor(Math.random() * 89999 + 10000)}`,
       passcode: String(passcode),
+      email: email ? String(email).trim() : undefined
     },
     stats: stats || null,
     tasks: tasks || [],
     history: history || []
   });
 
+  const supabase = getSupabase();
+  if (supabase) {
+    try {
+      // Look for profile with same name
+      const { data: profile, error: fetchErr } = await supabase
+        .from("profiles")
+        .select("passcode")
+        .eq("name", key)
+        .maybeSingle();
+
+      if (profile && profile.passcode !== String(passcode)) {
+        return res.status(401).json({ error: "Access credentials reject: secure passcode signature mismatch." });
+      }
+
+      // Upsert profile
+      const { error: upsertErr } = await supabase
+        .from("profiles")
+        .upsert({
+          name: key,
+          display_name: String(name).trim(),
+          passcode: String(passcode),
+          stats: stats || null,
+          tasks: tasks || [],
+          history: history || [],
+          goals: String(goals || ""),
+          age: Number(age) || 0,
+          signup_time: signupTime || new Date().toISOString(),
+          secure_token: secureToken || `SEC-CAL-${Math.floor(Math.random() * 89999 + 10000)}`,
+          email: email ? String(email).trim() : null,
+          updated_at: new Date().toISOString()
+        });
+
+      if (upsertErr) {
+        console.warn("[Supabase Profiles Sync Error] Proceeding with cache", upsertErr);
+      }
+
+      // Upsert leaderboard stats
+      if (stats) {
+        const { error: ldErr } = await supabase
+          .from("leaderboard")
+          .upsert({
+            name: String(name).trim(),
+            normalized_name: key,
+            rank_points: Number(stats.rankPoints) || 0,
+            rank: String(stats.rank || "Slate"),
+            streak: Number(stats.dailyStreak) || 0,
+            avatar_color: "from-teal-400 to-emerald-400 animate-pulse",
+            status: "ONLINE",
+            updated_at: new Date().toISOString()
+          });
+
+        if (ldErr) {
+          console.warn("[Supabase Leaderboard Sync Error] Proceeding with cache", ldErr);
+        }
+      }
+
+    } catch (e) {
+      console.error("[Supabase Operations Exception] Safe fallback active:", e);
+    }
+  }
+
   return res.json({ success: true, message: `Account snapshot securely synced to server archive for ${name}.` });
 });
 
 // LOAD PROFILE FROM SERVER MEMORY
-app.post("/api/profiles/login", (req, res) => {
+app.post("/api/profiles/login", async (req, res) => {
   const { name, passcode } = req.body;
   if (!name || !passcode) {
     return res.status(400).json({ error: "Name and passcode are required to re-establish identity link." });
   }
 
   const key = String(name).trim().toLowerCase();
+  const supabase = getSupabase();
+
+  if (supabase) {
+    try {
+      const { data: profile, error } = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("name", key)
+        .maybeSingle();
+
+      if (profile) {
+        if (profile.passcode !== String(passcode)) {
+          return res.status(401).json({ error: "Access credentials reject: secure passcode signature mismatch." });
+        }
+
+        return res.json({
+          success: true,
+          session: {
+            name: profile.display_name || profile.name,
+            age: profile.age,
+            goals: profile.goals,
+            signupTime: profile.signup_time,
+            secureToken: profile.secure_token,
+            passcode: profile.passcode,
+            email: profile.email || undefined
+          },
+          stats: profile.stats,
+          tasks: profile.tasks,
+          history: profile.history
+        });
+      }
+    } catch (e) {
+      console.warn("[Supabase Login Error] Falling back to memory store keys query:", e);
+    }
+  }
+
   const profile = profilesStore.get(key);
 
   if (!profile) {
@@ -375,6 +528,63 @@ app.post("/api/profiles/login", (req, res) => {
     tasks: profile.tasks,
     history: profile.history
   });
+});
+
+// PASSCODE RECOVERY BY EMAIL
+app.post("/api/profiles/forgot-password", async (req, res) => {
+  const { name, email } = req.body;
+  if (!name || !email) {
+    return res.status(400).json({ error: "Both operator name and registered recovery email are required." });
+  }
+
+  const key = String(name).trim().toLowerCase();
+  const requestEmail = String(email).trim().toLowerCase();
+  const supabase = getSupabase();
+
+  if (supabase) {
+    try {
+      const { data: profile, error } = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("name", key)
+        .maybeSingle();
+
+      if (profile) {
+        const storedEmail = String(profile.email || "").trim().toLowerCase();
+        if (storedEmail && storedEmail === requestEmail) {
+          console.log(`[Supabase Passcode Retrieval] Successfully retrieved passcode for operator ${name} dispatching to: ${email}`);
+          // Send back retrieved passphrase securely
+          return res.json({
+            success: true,
+            message: "Signature credentials verified. Recovery link dispatched to secure terminal output below.",
+            passcode: profile.passcode,
+            email: profile.email
+          });
+        } else {
+          return res.status(401).json({ error: "Identity recovery reject: secure registered recovery email mismatch." });
+        }
+      }
+    } catch (err) {
+      console.warn("[Supabase Passcode Recovery Error] Trying in-memory lookup:", err);
+    }
+  }
+
+  const profile = profilesStore.get(key);
+  if (profile && profile.session) {
+    const storedEmail = String(profile.session.email || "").trim().toLowerCase();
+    if (storedEmail && storedEmail === requestEmail) {
+      return res.json({
+        success: true,
+        message: "Offline ledger credentials verified. Passcode recovered successfully.",
+        passcode: profile.session.passcode,
+        email: profile.session.email
+      });
+    } else {
+      return res.status(401).json({ error: "Identity recovery reject: secure registered recovery email mismatch." });
+    }
+  }
+
+  return res.status(404).json({ error: "Operator signature and registered email pair not found in telemetry database." });
 });
 
 // GET AI-POWERED SUGGESTIONS TAILORED TO GOALS AND HISTORY

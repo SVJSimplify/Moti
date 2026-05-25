@@ -17,6 +17,7 @@ import {
   Award
 } from "lucide-react";
 import { UserSession } from "../types";
+import { getSecureItem, setSecureItem } from "../lib/secureStorage";
 
 interface SignupGateProps {
   onCompleteAuth: (
@@ -35,7 +36,7 @@ interface SavedProfileInfo {
 }
 
 export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
-  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [authMode, setAuthMode] = useState<"login" | "signup" | "forgot">("login");
   const [securityMessage, setSecurityMessage] = useState<{ text: string; type: "error" | "info" | "success" } | null>(null);
 
   // Common inputs
@@ -43,8 +44,13 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
   const [passcode, setPasscode] = useState("");
 
   // Signup-only inputs
+  const [email, setEmail] = useState("");
   const [age, setAge] = useState<number | "">("");
   const [goals, setGoals] = useState("");
+  
+  // Recovery inputs
+  const [recoveryEmail, setRecoveryEmail] = useState("");
+  const [recoveredPasscode, setRecoveredPasscode] = useState<string | null>(null);
   
   // Bot checks (Signup-only)
   const [captchaCode, setCaptchaCode] = useState("");
@@ -85,13 +91,26 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
           const rawName = key.replace("velocity_stats_", "");
           const rawStats = localStorage.getItem(key);
           if (rawStats) {
-            const parsed = JSON.parse(rawStats);
-            detected.push({
-              name: rawName,
-              level: parsed.level || 1,
-              rank: parsed.rank || "Slate",
-              points: parsed.rankPoints || 0
-            });
+            if (rawStats.startsWith("encv1:")) {
+              // Encrypted secure storage representation
+              // Level and rank are securely locked away on-client
+              detected.push({
+                name: rawName,
+                level: 0, 
+                rank: "Encrypted Keys [🔒]",
+                points: 0
+              });
+            } else {
+              try {
+                const parsed = JSON.parse(rawStats);
+                detected.push({
+                  name: rawName,
+                  level: parsed.level || 1,
+                  rank: parsed.rank || "Slate",
+                  points: parsed.rankPoints || 0
+                });
+              } catch {}
+            }
           }
         }
       }
@@ -174,21 +193,64 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
 
     // 2. Local fallback verification matching local storage records
     const userSlug = name.trim().toLowerCase();
+    
+    // We can verify if the profile has user stats (raw or encrypted)
     const localSavedStats = localStorage.getItem(`velocity_stats_${userSlug}`);
     
     if (localSavedStats) {
-      // We have user stats matching. Let's look for session backup
-      const sessionString = localStorage.getItem(`velocity_session`);
+      // Look for session backup securely
       let sessionData: UserSession | null = null;
-      
       try {
-        if (sessionString) {
-          const parsed = JSON.parse(sessionString);
-          if (parsed.name.trim().toLowerCase() === userSlug && parsed.passcode === passcode) {
-            sessionData = parsed;
-          }
+        const encryptedSession = getSecureItem<UserSession>("velocity_session");
+        if (encryptedSession && encryptedSession.name.trim().toLowerCase() === userSlug && encryptedSession.passcode === passcode) {
+          sessionData = encryptedSession;
         }
-      } catch {}
+      } catch (err) {
+        // Fallback to legcay plaintext check
+        const sessionString = localStorage.getItem(`velocity_session`);
+        if (sessionString) {
+          try {
+            const parsed = JSON.parse(sessionString);
+            if (parsed.name.trim().toLowerCase() === userSlug && parsed.passcode === passcode) {
+              sessionData = parsed;
+            }
+          } catch {}
+        }
+      }
+
+      // Load matching datasets Decrypted using password verification
+      let customStats: any = null;
+      let customTasks: any[] | undefined = undefined;
+      let customHistory: any[] | undefined = undefined;
+
+      try {
+        customStats = getSecureItem<any>(`velocity_stats_${userSlug}`, passcode);
+        customTasks = getSecureItem<any[]>(`velocity_tasks_${userSlug}`, passcode) || undefined;
+        customHistory = getSecureItem<any[]>(`velocity_history_${userSlug}`, passcode) || undefined;
+      } catch (authErr) {
+        // Password is likely incorrect if decryption throws on secure encrypted profile!
+        if (localSavedStats.startsWith("encv1:")) {
+          setSecurityMessage({
+            text: "Access credentials reject: secure passcode signature mismatch or local files corrupt.",
+            type: "error"
+          });
+          return;
+        }
+
+        // Plaintext legacy fallback
+        const rawStats = localStorage.getItem(`velocity_stats_${userSlug}`);
+        if (rawStats) {
+          try { customStats = JSON.parse(rawStats); } catch {}
+        }
+        const rawTasks = localStorage.getItem(`velocity_tasks_${userSlug}`);
+        if (rawTasks) {
+          try { customTasks = JSON.parse(rawTasks); } catch {}
+        }
+        const rawHistory = localStorage.getItem(`velocity_history_${userSlug}`);
+        if (rawHistory) {
+          try { customHistory = JSON.parse(rawHistory); } catch {}
+        }
+      }
 
       // If generic match isn't there, reconstruct dynamic credentials fallback
       if (!sessionData) {
@@ -204,11 +266,55 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
 
       setSecurityMessage({ text: "Offline signature cleared. Restored database.", type: "success" });
       setTimeout(() => {
-        onCompleteAuth(sessionData!);
+        onCompleteAuth(sessionData!, customStats, customTasks, customHistory);
       }, 500);
     } else {
       setSecurityMessage({
         text: "Could not restore profile. Signature is not recognized offline. Double-check passcode or register profile.",
+        type: "error"
+      });
+    }
+  };
+
+  // Handle FORGOT PASSWORD / PASSCODE RECOVERY
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSecurityMessage(null);
+    setRecoveredPasscode(null);
+
+    if (!name.trim()) {
+      setSecurityMessage({ text: "Operator signature name required.", type: "error" });
+      return;
+    }
+    if (!recoveryEmail.trim() || !recoveryEmail.includes("@")) {
+      setSecurityMessage({ text: "A valid secure email format is required to lookup authorization hashes.", type: "error" });
+      return;
+    }
+
+    try {
+      const response = await fetch("/api/profiles/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.trim(), email: recoveryEmail.trim() })
+      });
+
+      if (response.ok) {
+        const payload = await response.json();
+        setSecurityMessage({
+          text: payload.message || "Decryption cleared! Stored credentials recovered safely.",
+          type: "success"
+        });
+        setRecoveredPasscode(payload.passcode);
+      } else {
+        const errorData = await response.json();
+        setSecurityMessage({
+          text: errorData.error || "Decryption failed: Credentials signatures mismatched.",
+          type: "error"
+        });
+      }
+    } catch (err) {
+      setSecurityMessage({
+        text: "Database offline. Check link interface connectivity.",
         type: "error"
       });
     }
@@ -222,6 +328,10 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
     // Baseline validations
     if (!name.trim()) {
       setSecurityMessage({ text: "Operator name required.", type: "error" });
+      return;
+    }
+    if (!email.trim() || !email.includes("@")) {
+      setSecurityMessage({ text: "A valid email specification is required for emergency passcode recovery.", type: "error" });
       return;
     }
     if (!passcode || passcode.length < 4) {
@@ -282,6 +392,7 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
     const uniqueSessionToken = `SEC-CAL-${Math.floor(Math.random() * 89999 + 10000)}-${Math.random().toString(36).substring(3, 8).toUpperCase()}`;
     const userSessionData: UserSession = {
       name: name.trim(),
+      email: email.trim(),
       age: Number(age),
       goals: goals.trim(),
       signupTime: new Date().toISOString(),
@@ -298,6 +409,7 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
         passcode: passcode,
         goals: goals.trim(),
         age: Number(age),
+        email: email.trim(),
         signupTime: userSessionData.signupTime,
         secureToken: uniqueSessionToken
       })
@@ -365,12 +477,18 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
 
         <div className="space-y-1 mb-5">
           <h2 className="text-lg md:text-xl font-light tracking-tight text-white uppercase font-display">
-            {authMode === "login" ? "RE-ESTABLISH COGNITIVE LINK" : "OPERATOR CALIBRATION"}
+            {authMode === "login" 
+              ? "RE-ESTABLISH COGNITIVE LINK" 
+              : authMode === "signup" 
+              ? "OPERATOR CALIBRATION" 
+              : "CREDENTIAL RETRIEVAL SYSTEM"}
           </h2>
           <p className="text-[11px] text-zinc-500 leading-normal">
             {authMode === "login" 
               ? "Input details below to restore access, or upload your secure Identity Core backup file directly."
-              : "Generate an operator profile to synchronize tracking benchmarks and claim completed tasks proofs."}
+              : authMode === "signup"
+              ? "Generate an operator profile to synchronize tracking benchmarks and claim completed tasks proofs."
+              : "Verify your operator signature alongside your registered recovery email to decrypt your passcode credentials."}
           </p>
         </div>
 
@@ -398,10 +516,23 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
 
               {/* Secure Private Passphrase */}
               <div className="space-y-1.5">
-                <label className="text-[10px] text-zinc-400 font-mono flex items-center gap-1.5 uppercase font-medium">
-                  <Lock size={11} className="text-zinc-500" />
-                  Security Passcode / Secret Key
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="text-[10px] text-zinc-400 font-mono flex items-center gap-1.5 uppercase font-medium">
+                    <Lock size={11} className="text-zinc-500" />
+                    Security Passcode / Secret Key
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode("forgot");
+                      setSecurityMessage(null);
+                      setRecoveredPasscode(null);
+                    }}
+                    className="text-[9.5px] font-mono text-cyan-400 hover:text-cyan-300 underline uppercase tracking-wider transition"
+                  >
+                    Forgot passcode?
+                  </button>
+                </div>
                 <input
                   required
                   type="password"
@@ -503,6 +634,23 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
                   onChange={(e) => setPasscode(e.target.value)}
                   placeholder="At least 4 alphanumeric characters..."
                   className="w-full bg-[#050505] border border-zinc-805 rounded px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500/50 transition duration-300 placeholder-zinc-800"
+                />
+              </div>
+
+              {/* Secure Email for recovery */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] text-zinc-400 font-mono flex items-center gap-1.5 uppercase font-medium">
+                  <span className="text-cyan-500">@</span>
+                  Emergency Recovery Email Address
+                </label>
+                <input
+                  required
+                  type="email"
+                  autoComplete="off"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="e.g. operator@agency.com"
+                  className="w-full bg-[#050505] border border-zinc-805 rounded px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500/50 transition duration-300 placeholder-zinc-800 font-mono"
                 />
               </div>
 
@@ -637,6 +785,87 @@ export default function SignupGate({ onCompleteAuth }: SignupGateProps) {
               INITIALIZE IDENTITY LINK 
               <ArrowRight size={13} />
             </button>
+          </form>
+        )}
+
+        {/* --- FORGOT PASSWORD MODE PANEL --- */}
+        {authMode === "forgot" && (
+          <form onSubmit={handleForgotSubmit} className="space-y-4">
+            <div className="space-y-3.5">
+              
+              {/* Operator Name Input */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] text-zinc-400 font-mono flex items-center gap-1.5 uppercase font-medium">
+                  <User size={11} className="text-zinc-500" />
+                  Operator Identifier Signature
+                </label>
+                <input
+                  required
+                  type="text"
+                  autoComplete="off"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Marcus Aurelius"
+                  className="w-full bg-[#050505] border border-zinc-805 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-500/50 transition duration-300 placeholder-zinc-800 font-mono"
+                />
+              </div>
+
+              {/* Recovery Email Address */}
+              <div className="space-y-1.5">
+                <label className="text-[10px] text-zinc-400 font-mono flex items-center gap-1.5 uppercase font-medium">
+                  <span className="text-cyan-500">@</span>
+                  Registered Recovery Email Address
+                </label>
+                <input
+                  required
+                  type="email"
+                  autoComplete="off"
+                  value={recoveryEmail}
+                  onChange={(e) => setRecoveryEmail(e.target.value)}
+                  placeholder="e.g. operator@agency.com"
+                  className="w-full bg-[#050505] border border-zinc-855 rounded px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-500/50 transition duration-300 placeholder-zinc-805 font-mono"
+                />
+              </div>
+
+            </div>
+
+            {/* Decrypted passcode on-screen layout */}
+            {recoveredPasscode && (
+              <motion.div 
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="p-4 bg-cyan-950/20 border border-cyan-800/40 rounded-lg text-center space-y-2"
+              >
+                <span className="text-[10px] font-mono uppercase tracking-[0.15em] text-cyan-400 block font-medium">DECRYPTED PASSPHRASE</span>
+                <div className="py-2 px-3 bg-[#050505] border border-cyan-900/40 rounded font-mono text-base font-bold tracking-[0.25em] text-cyan-300 select-all max-w-xs mx-auto">
+                  {recoveredPasscode}
+                </div>
+                <p className="text-[8.5px] font-mono text-zinc-500 leading-normal">Identity decrypted successfully. Copy the key now and proceed to login terminal.</p>
+              </motion.div>
+            )}
+
+            {/* Submit and Control buttons */}
+            <div className="flex flex-col gap-2 pt-2">
+              <button
+                type="submit"
+                className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-mono text-xs font-semibold tracking-wider py-3 px-4 rounded transition-all duration-300 flex items-center justify-center gap-2 border border-cyan-500/35 hover:shadow-[0_0_15px_rgba(6,182,212,0.3)] shadow relative"
+              >
+                DECRYPT CREDENTIALS
+                <ArrowRight size={13} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("login");
+                  setSecurityMessage(null);
+                  setRecoveredPasscode(null);
+                }}
+                className="w-full bg-[#060608] hover:bg-zinc-900 border border-zinc-855 text-zinc-400 hover:text-white font-mono text-[9px] tracking-widest py-2.5 px-4 rounded transition-all duration-300 flex items-center justify-center gap-2"
+              >
+                RETURN TO COGNITIVE LOGIN
+              </button>
+            </div>
           </form>
         )}
 

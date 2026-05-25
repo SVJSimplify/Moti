@@ -122,4 +122,5 @@ export interface UserSession {
   signupTime: string;
   secureToken: string;
   passcode: string;
+  email?: string;
 }
