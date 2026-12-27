@@ -1,20 +1,19 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Moticon
 
-# Run and deploy your AI Studio app
+A focus timer with a face. Pick one thing, start driving, and the sun sets as your minutes pass.
 
-This contains everything you need to run your app locally.
+- **It reacts.** The sun concentrates while you work, checks if you're still there, dozes off if you leave, and celebrates when you finish.
+- **It listens.** At the end you write what you got done. Clear notes are worth more points.
+- **It keeps score kindly.** Missing a check pauses the timer. It never takes points away.
+- **It's private.** No account. Everything stays in your browser, and you can save a backup file.
 
-View your app in AI Studio: https://ai.studio/apps/2d550e35-1bf1-4996-8c72-293d1a99c81f
+## Run it
 
-## Run Locally
+```sh
+npm install
+npm run dev     # http://localhost:3000
+```
 
-**Prerequisites:**  Node.js
+Set `GEMINI_API_KEY` in `.env` to have Gemini read notes and suggest ideas. Without it, simple rules on the device do both.
 
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+`npm run build` then `npm start` runs the production version. It also deploys to Vercel as it is: the app is static and `api/` holds two functions.

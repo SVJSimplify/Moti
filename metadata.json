@@ -1,6 +1,0 @@
-{
-  "name": "Velocity Motivation Tracker",
-  "description": "An automated task accountability and focus motivation system. Complete verified actions to earn EXP, unlock material-based ranks, and maintain consistency to prevent rank decay.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

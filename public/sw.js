@@ -1,65 +1,25 @@
-const CACHE_NAME = "velocity-accountability-v1";
-const ASSETS_TO_CACHE = [
-  "/",
-  "/index.html",
-  "/manifest.json"
-];
+// Pages come from the network first, so an update shows up right away. Built files never change, so they come from the cache.
+const CACHE = "moticon-1";
 
-self.addEventListener("install", (event) => {
-  self.skipWaiting();
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      // Ignore errors for some uncached or dev-server specific files
-      return cache.addAll(ASSETS_TO_CACHE).catch(() => {});
-    })
-  );
-});
-
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) => {
-      return Promise.all(
-        keys.map((key) => {
-          if (key !== CACHE_NAME) {
-            return caches.delete(key);
-          }
-        })
-      );
-    }).then(() => self.clients.claim())
-  );
-});
-
-self.addEventListener("fetch", (event) => {
-  // Only handle GET requests
-  if (event.request.method !== "GET") {
-    return;
-  }
-
-  // Only intercept local requests
-  if (event.request.url.startsWith(self.location.origin)) {
-    const url = new URL(event.request.url);
-    // Avoid caching dev-server or dynamic API endpoints
-    if (url.pathname.startsWith("/api") || url.pathname.includes("@vite") || url.pathname.includes("node_modules")) {
-      return;
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (e) =>
+  e.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()),
+  ),
+);
+self.addEventListener("fetch", (e) => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api")) return;
+  const keep = (res) => {
+    if (res.ok) {
+      const copy = res.clone();
+      caches.open(CACHE).then((c) => c.put(e.request, copy));
     }
-    
-    event.respondWith(
-      caches.match(event.request).then((cached) => {
-        if (cached) return cached;
-        return fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200 && networkResponse.type === "basic") {
-            const cacheCopy = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, cacheCopy).catch((err) => {
-                console.debug("[Service Worker] Cache put ignored/failed:", err);
-              });
-            });
-          }
-          return networkResponse;
-        }).catch(() => {
-          return caches.match("/index.html") || caches.match("/");
-        });
-      })
-    );
-  }
+    return res;
+  };
+  e.respondWith(
+    url.pathname.startsWith("/assets/")
+      ? caches.match(e.request).then((hit) => hit || fetch(e.request).then(keep))
+      : fetch(e.request).then(keep).catch(() => caches.match(e.request).then((hit) => hit || caches.match("/"))),
+  );
 });
